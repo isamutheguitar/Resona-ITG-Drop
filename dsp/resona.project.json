@@ -1,0 +1,13 @@
+{
+  "name": "ITG DROP DSP",
+  "id": "org.itg.drop-dsp",
+  "version": "0.5.0",
+  "api": 1,
+  "description": "Polyphonic drop-tuning DSP engine (24kHz asymmetric-window STFT, Scaled Identity Phase Locking, Clarity formant & Attack transient preservation).",
+  "sources": [
+    "src/DropDsp.cpp",
+    "src/dsp.cpp",
+    "src/ui.cpp",
+    "src/main.cpp"
+  ]
+}

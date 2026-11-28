@@ -1,0 +1,24 @@
+{
+  "enabled": false,
+  "entries": {
+    "mobile": "mobile/index.html",
+    "web": "web/index.html"
+  },
+  "entry": "mobile/index.html",
+  "format": "clcontrol",
+  "id": "org.itg.drop-box.controller",
+  "interfaces": [
+    "web",
+    "mobile"
+  ],
+  "name": "ITG DROP",
+  "permissions": [
+    "midi"
+  ],
+  "target": {
+    "appId": "org.itg.drop-box",
+    "appVersion": "0.1.0",
+    "protocolVersion": 1
+  },
+  "version": 1
+}
