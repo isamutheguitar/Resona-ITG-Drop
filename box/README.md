@@ -10,7 +10,7 @@
 
 **App ID:** `org.itg.drop-box`  
 **DSP Dependency:** `org.itg.drop-dsp` (`0.5.0`)  
-**Version:** `0.5.0` (Resona Platform API 1)  
+**Version:** `0.5.1` (Resona Platform API 1)  
 
 ![ITG DROP Box App Screen](images/screen.png)
 
@@ -53,7 +53,7 @@ All user parameters (`DROP STEP`, `CLARITY`, `ATTACK`, `SW MODE`, and `BYPASS` i
 ## Building & Deploying
 
 1. Build, check, and import **`org.itg.drop-dsp` (`0.5.0`)** into the Resona Box sound module bank first (see `../itg_drop_dsp/README.md`).
-2. Build and install **`ITG DROP` (`0.5.0`)**:
+2. Build and install **`ITG DROP` (`0.5.1`)**:
 
 ```powershell
 resona-lab app build .

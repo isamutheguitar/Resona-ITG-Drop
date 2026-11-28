@@ -13,7 +13,7 @@ Drops guitar and bass signals cleanly from `-1` to `-7` semitones, full octave (
 ```text
 Resona-ITG-Drop/
 ├── dsp/       # Sound Module (org.itg.drop-dsp v0.5.0) & Algorithm Spec PDF
-├── box/       # Companion Box App (org.itg.drop-box v0.5.0)
+├── box/       # Companion Box App (org.itg.drop-box v0.5.1)
 └── LICENSE    # GNU General Public License v3.0
 ```
 
