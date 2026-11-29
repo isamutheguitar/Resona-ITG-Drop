@@ -9,16 +9,16 @@
 -->
 
 **App ID:** `org.itg.drop-box`  
-**DSP Dependency:** `org.itg.drop-dsp` (`0.5.0`)  
-**Version:** `0.5.1` (Resona Platform API 1)  
+**DSP Dependency:** `org.itg.drop-dsp` (`0.6.0`)  
+**Version:** `0.6.0` (Resona Platform API 1)  
 
 ![ITG DROP Box App Screen](images/screen.png)
 
-A dedicated polyphonic drop-tuning pedal app for Resona Box combining clean chord & riff down-tuning (`9.92 ms` DSP / `~14.5 ms` total roundtrip latency), a 9-segment instrument arc gauge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED feedback, and external MIDI control.
+A dedicated polyphonic drop-tuning pedal app for Resona Box combining the **v0.6.0 48 kHz Native Hybrid MR-STFT** DSP engine (`11.98 ms` / `575`-sample nominal DSP latency, `~15.94 kHz` bandwidth, `< 128 KB` DTCM fast-SRAM residency, `+20.8 dB` cleaner low-end SFDR), ITG boot splash, 9-segment instrument arc gauge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED feedback, and external MIDI control.
 
 ## Included audio algorithm
 
-- **ITG DROP DSP** `0.5.0` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (otherwise the footer prompts `INSTALL ITG DROP DSP (0.5.0)`).
+- **ITG DROP DSP** `0.6.0` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (otherwise the footer prompts `INSTALL ITG DROP DSP (0.6.0)`).
 
 ## Drop Steps (`-1` to `O+D`)
 
@@ -26,7 +26,7 @@ A dedicated polyphonic drop-tuning pedal app for Resona Box combining clean chor
 | :--- | :--- | :--- | :--- |
 | `0` – `6` | `-1` .. `-7` | `-1` to `-7` semitones | Polyphonic semitone drop down-tuning |
 | `7` | `OCT` | `-12` semitones | Full octave down |
-| `8` | `O+D` | `-12` semitones + Dry | Octave down mixed with `476`-sample latency-aligned dry guitar |
+| `8` | `O+D` | `-12` semitones + Dry | Octave down mixed with `575`-sample latency-aligned dry guitar |
 
 ## Encoder & Footswitch Controls
 
@@ -52,8 +52,8 @@ All user parameters (`DROP STEP`, `CLARITY`, `ATTACK`, `SW MODE`, and `BYPASS` i
 
 ## Building & Deploying
 
-1. Build, check, and import **`org.itg.drop-dsp` (`0.5.0`)** into the Resona Box sound module bank first (see `../itg_drop_dsp/README.md`).
-2. Build and install **`ITG DROP` (`0.5.1`)**:
+1. Build, check, and import **`org.itg.drop-dsp` (`0.6.0`)** into the Resona Box sound module bank first (see `../itg_drop_dsp/README.md`).
+2. Build and install **`ITG DROP` (`0.6.0`)**:
 
 ```powershell
 resona-lab app build .

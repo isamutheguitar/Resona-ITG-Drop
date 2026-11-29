@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Isamu Sam (isamutheguitar)
+// Copyright (C) 2026 Isamu Sam (isamutheguitar)
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // This program is free software: you can redistribute it and/or modify
@@ -38,7 +38,7 @@ namespace {
 static constexpr uint32_t kStoreMagic = 0x44525031u;  // 'DRP1'
 static constexpr uint16_t kStoreVersion = 1u;
 static constexpr const char *kPackId = "org.itg.drop-dsp";
-static constexpr const char *kPackVersion = "0.5.0";
+static constexpr const char *kPackVersion = "0.6.0";
 
 // Pre-rendered LUT dimensions for crisp flicker-free zero-trig drawing
 static constexpr int32_t kArcSize = 136;    // -68 .. +67 around (84, 98)
@@ -511,7 +511,7 @@ void draw_screen(AppState &s)
     // Optional warning if DSP pack is missing on real hardware
     if (s.dsp_error != RESONA_OK && s.dsp_error != RESONA_ERR_UNSUPPORTED) {
         ui->rect(ui->ctx, 8, 158, 304, 12, COL_CRIMSON);
-        ui->text(ui->ctx, 14, 160, 1u, COL_WHITE, "INSTALL ITG DROP DSP (0.5.0)");
+        ui->text(ui->ctx, 14, 160, 1u, COL_WHITE, "INSTALL ITG DROP DSP (0.6.0)");
     }
 
     s.p->screen_present(0, 0, 320, 172);

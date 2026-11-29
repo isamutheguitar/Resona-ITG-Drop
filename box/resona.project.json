@@ -1,7 +1,7 @@
 {
   "name": "ITG DROP",
   "id": "org.itg.drop-box",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "api": 1,
   "description": "Custom polyphonic drop-tuning Box App for ITG DROP DSP (320x172 modern gauge UI, dual encoders, Crimson LED, MIDI PC/CC).",
   "kind": "app",

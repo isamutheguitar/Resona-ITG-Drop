@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Isamu Sam (isamutheguitar)
+// Copyright (C) 2026 Isamu Sam (isamutheguitar)
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // This program is free software: you can redistribute it and/or modify
@@ -92,7 +92,7 @@ float get_param(const void *s, uint32_t index)
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.itg.drop-dsp", "ITG DROP DSP", "0.5.0",
+    "org.itg.drop-dsp", "ITG DROP DSP", "0.6.0",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, kParamExt,
     init, reset, set_param, process, ui_draw, on_event, get_param,

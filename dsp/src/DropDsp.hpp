@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Isamu Sam (isamutheguitar)
+// Copyright (C) 2026 Isamu Sam (isamutheguitar)
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // This program is free software: you can redistribute it and/or modify
@@ -13,7 +13,11 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.hpp: v0.5.0 24kHz asymmetric-window STFT polyphonic drop-shifter (Callback-Pipelined, <64KB SRAM).
+// DropDsp.hpp: v0.6.0 48kHz Native Hybrid MR-STFT Polyphonic Drop Shifter (DTCM High-Purity M=512 Build).
+//   - Main Engine : 48kHz native, N=2048 (Radix-4^5), M=512 (10.67ms OLA), H=128 (2.67ms hop, exact 4.0x COLA)
+//   - Low MR Guide: Parallel 12kHz N_lo=1024 (11.72 Hz/bin) distributed 4-phase STFT for bass/chord guidance
+//   - Pitch Shift : Sub-bin + MR-guided same-bin phase lock ([p-2..p+2]), compact 129x8 Blackman-Sinc LUT (-70dB sidelobe)
+//   - Formant/Atk : 32-band continuous smooth envelope + 2-stage load balancing (~11.98ms nominal DSP latency)
 #ifndef DROP_DSP_HPP
 #define DROP_DSP_HPP
 
@@ -24,40 +28,36 @@
 #define ITG_DROP_BENCH_PASSTHROUGH 0
 #endif
 
-// Asymmetric STFT geometry (at internal 24 kHz rate):
-//   N = 1024 (23.4375 Hz/bin)
-//   M = 192  (8.00 ms synthesis, exact 3.0x COLA @ H=64 for clean harmonic isolation)
-//   H = 64   (2.67 ms hop; pipeline balances Stage 0 (FFT + Peak Phase-Lock) & Stage 1+2 (Scatter + Clarity + IFFT + OLA))
 #ifndef ITG_DROP_FFT_N
-#define ITG_DROP_FFT_N 1024u
+#define ITG_DROP_FFT_N 2048u
 #endif
 #ifndef ITG_DROP_WIN_M
-#define ITG_DROP_WIN_M 192u
+#define ITG_DROP_WIN_M 512u
 #endif
 #ifndef ITG_DROP_HOP_H
-#define ITG_DROP_HOP_H 64u
+#define ITG_DROP_HOP_H 128u
 #endif
 
 class DropDsp {
 public:
-    static constexpr uint32_t kN = ITG_DROP_FFT_N;
-    static constexpr uint32_t kHalfN = kN / 2u;   // 512 complex points = 2 * 4^4
-    static constexpr uint32_t kM = ITG_DROP_WIN_M;
-    static constexpr uint32_t kH = ITG_DROP_HOP_H;
-    static constexpr uint32_t kHbTaps = 31u;       // 31-tap linear-phase Half-band FIR (-83 dB stopband, delay=15 @48k)
-    static constexpr uint32_t kHbBuf = 32u;        // Power-of-2 ring buffer >= kHbTaps
-    static constexpr uint32_t kOlaCap = 512u;      // >= kM + kH power-of-2
-    static constexpr uint32_t kDryCap = 1024u;     // 48kHz delay compensation ring
-    static constexpr uint32_t kSpecMax = (kHalfN * 440u) / 512u;  // 440 bins (~10.31 kHz @ 24kHz)
-    static constexpr uint32_t kMaxPeaks = 64u;
-    static constexpr uint32_t kFormantBands = 18u; // Active Clarity bands strictly within 120 Hz .. 6.5 kHz
-    static constexpr uint32_t kKernelLutN = 64u;   // 65x4 sub-bin Hann-Sinc LUT (1.04 KB; zero trig in set_param)
+    // Main 48kHz STFT geometry (2-stage 64-sample interleaved pipeline, <128KB DTCM, exact 4.0x COLA)
+    static constexpr uint32_t kN = ITG_DROP_FFT_N;         // 2048 real -> 1024 complex (4^5)
+    static constexpr uint32_t kHalfN = kN / 2u;           // 1024
+    static constexpr uint32_t kM = ITG_DROP_WIN_M;         // 512 (10.67ms Hann synthesis)
+    static constexpr uint32_t kH = ITG_DROP_HOP_H;         // 128 (2.67ms hop = exact 4.0x COLA, 1 FFT/block)
+    static constexpr uint32_t kOlaCap = (kM + kH <= 512u) ? 512u : 1024u;
+    static constexpr uint32_t kDryCap = (kM + kH <= 512u) ? 512u : 1024u;
+    static constexpr uint32_t kSpecMax = 680u;             // ~15.94 kHz @ 48 kHz
+    static constexpr uint32_t kOutZeroLen = 688u;          // > max reachable m0+4 (646)
+    static constexpr uint32_t kMaxPeaks = 96u;
+    static constexpr uint32_t kFormantBands = 32u;         // 32 Bark-scaled bands (70Hz..15.5kHz)
+    static constexpr uint32_t kKernelLutN = 128u;          // 129 x 8 contiguous Blackman-Sinc LUT (4.1 KB)
 
-    enum PipeStage : uint8_t {
-        PIPE_IDLE = 0,
-        PIPE_WAIT_SHIFT = 1,
-        PIPE_WAIT_INV = 2,
-    };
+    // Parallel Low-Band High-Res MR-STFT (12 kHz domain, 4-phase distributed across hops)
+    static constexpr uint32_t kLoN = 1024u;                // 11.71875 Hz/bin @ 12 kHz
+    static constexpr uint32_t kLoHalfN = kLoN / 2u;        // 512
+    static constexpr uint32_t kLoSpecMax = 84u;            // Up to ~984 Hz (matches main bin 42)
+    static constexpr uint32_t kLoMaxPeaks = 32u;
 
     void init(float sample_rate);
     void reset();
@@ -69,14 +69,13 @@ public:
 private:
     void init_tables();
     void rebuild_step_lut();
-    void fft_half(float *re, float *im, bool inverse, bool do_permute = true) const;
-    void real_fft_fwd(const float *x_time, float *X_re, float *X_im, float &nyq_re) const;
-    void real_fft_inv(const float *Y_re, const float *Y_im, float nyq_re,
-                      float *zre, float *zim) const;
 
-    void run_stage0_fwd();
-    void run_stage1_shift();
-    void run_stage2_inv(uint32_t ola_lead);
+    void fft_1024_r4(float *re, float *im, bool inverse) const;
+    void fft_512_lo(float *re, float *im) const;
+
+    void run_lo_guide_step(uint32_t phase4);
+    void run_main_stage0();
+    void run_main_stage1();
 
     float fs;
     uint32_t total_latency_48k;
@@ -93,70 +92,72 @@ private:
     float dry_ring[kDryCap];
     uint32_t dry_wr;
 
-    // 48k <-> 24k Half-band filters + 35 Hz 2nd-order Butterworth HPF (at 24 kHz)
-    float dec_hist[kHbBuf];
-    uint32_t dec_wr;
-    uint32_t dec_phase;
-    float int_hist[kHbBuf];
-    uint32_t int_wr;
-    float hb_odd[8];         // 8 symmetric odd taps (d = 1,3,5,7,9,11,13,15)
-
+    // 48 kHz 35 Hz 2nd-order Butterworth HPF
     float hpf_b0, hpf_b1, hpf_b2, hpf_a1, hpf_a2;
     float hpf_z1, hpf_z2;
 
-    // 24kHz STFT analysis & OLA synthesis rings
+    // Main 48 kHz STFT ring & OLA
     float in_ring[kN];
     uint32_t in_wr;
     float ola_ring[kOlaCap];
     uint32_t ola_rd;
     uint32_t hop_cnt;
 
-    // Pipeline state machine across callbacks
-    PipeStage pipe_stage;
-    uint32_t pipe_delay_24k;
-
-    // Precomputed windows & FFT LUTs
+    // Precomputed windows & FFT LUTs (Main 2048-pt)
     float wa[kN];
     float ws[kM];
-    float twid_cos[kN];      // Full [0, 2*pi) LUT for zero-branch twiddles & fast sincos
+    float twid_cos[kN];
     float twid_sin[kN];
     uint16_t bitrev[kHalfN];
-    float kernel_lut[kKernelLutN + 1u][4];
+    float kernel_lut[kKernelLutN + 1u][8];
 
-    // Precomputed 4-point window-matched sub-bin kernel & phase step LUT for active drop_step
-    int16_t lut_m0[kSpecMax + 2u];
-    float lut_w0[kSpecMax + 2u];
-    float lut_w1[kSpecMax + 2u];
-    float lut_w2[kSpecMax + 2u];
-    float lut_w3[kSpecMax + 2u];
-    float lut_alpha_omega[kSpecMax + 2u];
+    // Compact 4B/bin index into contiguous 65x8 kernel_lut (fits inside L1 D-cache, saves 20 KB DTCM)
+    struct SincBin {
+        int16_t m0;
+        uint16_t kidx;
+    };
+    SincBin lut_bin[kSpecMax + 4u];
 
-    // STFT spectral & stage-handoff static buffers (<64 KB total State)
-    float spec_buf_re[2][kHalfN];
-    float spec_buf_im[2][kHalfN];
+    // Main STFT spectral history & work buffers (FFT executes in out_re/im; history only stores up to kOutZeroLen)
+    float spec_buf_re[2][kOutZeroLen];
+    float spec_buf_im[2][kOutZeroLen];
     float out_re[kHalfN];
     float out_im[kHalfN];
-    float ifft_re[kHalfN];
-    float ifft_im[kHalfN];
-    float mag_buf[2][kSpecMax + 2u];
-    float synth_angle[kSpecMax + 2u];
+    float mag_buf[2][kSpecMax + 4u];
+    float synth_angle[kSpecMax + 4u];
     uint8_t hist_idx;
 
-    float stage_env_in[kFormantBands];
+    // Formant & Transient state
     float clarity_gain_sm[kFormantBands];
-    float stage_rot_re[kMaxPeaks];
-    float stage_rot_im[kMaxPeaks];
-    uint16_t stage_roi_start[kMaxPeaks];
-    uint16_t stage_roi_end[kMaxPeaks];
-    uint16_t stage_peaks[kMaxPeaks];
-    uint32_t stage_n_peaks;
-    float stage_max_mag;
-    bool stage_in_transient;
-    bool stage_onset_trig;
     float prev_hf_flux;
     float prev_total_mag;
     uint32_t transient_hold;
     uint32_t onset_cooldown;
+    float stage_max_mag;
+    float stage_attack;
+    bool stage_in_transient;
+    uint32_t stage_klim;
+    uint32_t stage_n_peaks;
+    uint16_t stage_roi_s[kMaxPeaks];
+    uint16_t stage_roi_e[kMaxPeaks];
+    float stage_rot_re[kMaxPeaks];
+    float stage_rot_im[kMaxPeaks];
+
+    // Parallel 12 kHz MR-STFT low-band guide state (11.72 Hz/bin)
+    float lo_lpf_b0, lo_lpf_b1, lo_lpf_b2, lo_lpf_a1, lo_lpf_a2;
+    float lo_lpf_z1, lo_lpf_z2;
+    uint32_t decim4_cnt;
+    float lo_ring[kLoN];
+    uint32_t lo_wr;
+    float lo_wa[kLoN];
+    uint16_t lo_bitrev[kLoHalfN];
+    float lo_fft_re[kLoHalfN];
+    float lo_fft_im[kLoHalfN];
+    float lo_mag[kLoSpecMax + 4u];
+    float lo_peak_k48[kLoMaxPeaks];   // Sub-bin fractional peaks translated to 48kHz/2048 bin scale
+    float lo_peak_amp[kLoMaxPeaks];
+    uint32_t lo_n_peaks;
+    uint32_t lo_sched_phase;
 };
 
 #endif
