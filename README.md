@@ -1,5 +1,10 @@
 # ITG DROP (`v0.6.0`)
 
+<p align="left">
+  <img src="box/images/cover.jpg" alt="ITG DROP Cover" width="220" />
+  <img src="box/images/screen.png" alt="ITG DROP Box App" width="409" />
+</p>
+
 Polyphonic drop-tuning pitch shifter Sound Module (`dsp/`) and dedicated pedal Box App (`box/`) for the **LIVTRA Resona Box** (`riscv-none-elf`, 48 kHz / 64-frame blocks).
 
 ## Release `v0.6.0` Highlights
