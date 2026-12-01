@@ -15,7 +15,7 @@
 
 `v0.7.0` introduces a **C++17 templated unified `N = 4096` dual-mode architecture** (`template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>`) selectable in real time via `P_MODE` (`GUITAR` / `BASS`) and a **550 ms upper-knob long-press** on the companion Box App:
 
-1. **`GUITAR` Mode (`MODE = 0`)**: Upgrades guitar to native `N = 4096, H = 128, M = 512` (`11.72 Hz/bin`), paired with a **Tukey-Hann (`r = 3072`)** analysis window, **`45 Hz` HPF**, `9.00 kHz` (`768`-bin) bandwidth, `64`-peak cap, `k >= 52` (`>= 609 Hz`) chirp merge floor, and `roi_s >= p - 3` low-skirt protection — eliminating chord mud (`-0.02 dB → +21.12 dB` power-chord SNR) at the exact same `11.98 ms` DSP delay.
+1. **`GUITAR` Mode (`MODE = 0`)**: Upgrades guitar to native `N = 4096, H = 128, M = 512` (`11.72 Hz/bin`), paired with a **Tukey-Hann (`r = 3072`)** analysis window, **`45 Hz` HPF**, **`12.00 kHz` (`1024`-bin = `kHalfN / 2`)** 1-sided zero-mirror bandwidth, `64`-peak cap, `k >= 52` (`>= 609 Hz`) chirp merge floor, and `roi_s >= p - 3` low-skirt protection — eliminating chord mud (`-0.02 dB → +22.98 dB` exact FFT power-chord SNR) at the exact same `11.98 ms` DSP delay while keeping hardware CPU below `86%` budget (`peak 95%`, zero trips).
 2. **`BASS` Mode (`MODE = 1`)**: Uses `N = 4096, H = 128, M = 512` (`Δf = 11.72 Hz/bin`), **`Hann (r = 3840)`** window, **`22 Hz` HPF**, `~7.97 kHz` (`680`-bin) bandwidth, `48`-peak cap, and `k >= 30` (`>= 351 Hz`) shallow-valley chirp peak merging.
 
 ---
@@ -33,7 +33,7 @@
 | Pipeline Stages | 2 stages (`hop = 64, 128`) | 2 stages (`hop = 64, 128`) | `Stage 0` (`64`): Window + FFT + Fused Unpack/Mag + Peaks + Phase Lock<br>`Stage 1` (`128`): Scatter + Clarity + Pack + IFFT + OLA |
 | **Theoretical DSP Latency** | **`575 samples` (`11.98 ms`)** | **`575 samples` (`11.98 ms`)** | `(M - 1) + 64 = 511 + 64 = 575` samples in both modes |
 | Subsonic Input HPF (2nd-order Butterworth) | **`45 Hz`** | **`22 Hz`** | Guitar cleans sub-45 Hz thump; Bass preserves `B0` (`30.87 Hz`) |
-| Analysis / Output Bandwidth (`kSpecMax`) | `768 bins` (`9.00 kHz`) | `680 bins` (`~7.97 kHz`) | Covers full instrument harmonics within RISC-V budget |
+| Analysis / Output Bandwidth (`kSpecMax`) | `1024 bins` (`12.00 kHz`) | `680 bins` (`~7.97 kHz`) | Sits at exact `kMid = 1024` 1-sided zero-mirror boundary (`<= 12.00 kHz` harmonics with zero supervisor trip) |
 | Peak Budget / Rel Floor / Merge Threshold | `64 peaks` / `3e-3` / `k >= 52` (`609 Hz`) | `48 peaks` / `5e-3` / `k >= 30` (`351 Hz`) | Protects guitar 100–600 Hz voicings vs bass sweep anti-split |
 | Clarity 32-Band Bark Scope | `~35 Hz – 7.73 kHz` (`bin 3..660`+) | `~35 Hz – 7.73 kHz` (`bin 3..660`) | Shared 32-band Bark curve with high-band tail |
 
@@ -43,18 +43,20 @@
 
 Running `N = 4096` at `H = 128` (`375 frames/s`, 2 blocks per frame) well inside `4266 budget ticks / 5333 period ticks` without relaxing hop overlap (`H=256` introduced `-16 to -42 dB` `187.5 Hz` AM sidebands) uses the following optimizations in [`src/DropDsp.cpp`](src/DropDsp.cpp):
 
-1. **FFT Fusion & Palindromic Radix-`(4, 4, 8, 4, 4)` (`2048`-pt Complex Core)**:
-   - `radix4_4_16_fused_stage()`: Combines Stage 1 (`len=4`) and Stage 2 (`len=16`) in registers using compile-time trigonometric constants (`cos(pi/8)`, `sin(pi/8)`, `sqrt(0.5)`).
-   - `radix8_len128_stage()`: Fuses the middle three Radix-2 stages (`len = 32, 64, 128`) into a single register-resident Radix-8 pass, cutting memory traffic across `out_re`/`out_im` from 7 passes to 5 passes.
-2. **Fused Unpack + Magnitude Scan & Symmetric Shortcutting**:
-   - `run_stage1_peaks()` fuses Real-FFT complex unpack with `fast_hypot_l1` magnitude and HF flux accumulation in a single loop over `k = 1..kOutZeroLen-1`, eliminating a redundant buffer pass.
-   - `kOutZeroLen <= kHalfN / 2` (`776 / 688 <= 1024`) skips guaranteed-zero high-frequency symmetric pairs via `if constexpr`.
-   - Removal of the 12 kHz `lo_guide` side-FFT and per-sample biquad LPF saves ~`7 KB` SRAM and reduces per-block overhead.
-3. **Peak Isolation, Low-Skirt Cap & Slim Phase Propagation**:
-   - **Lowest-Peak ROI Cap**: For `pi == 0` and `p > 5`, `roi_s` clamps to `>= p - 3` so sub-fundamental window skirts (`23–47 Hz`) are not scattered below low guitar chords while preserving Bass `E1`/`B0` (`p <= 5`).
-   - **Neighborhood Phase Propagation**: Propagates `synth_angle` across `[p-1..p+1]`, halving `fast_atan2f` calls in the `hop = 64` block (`peak_ticks: 4014 → 3864`).
+1. **FFT Fusion, Outer-`j` Twiddle Hoisting & Branchless Bit-Reversal (`2048`-pt Complex Core)**:
+   - `radix4_4_16_fused_stage()`: Combines Stage 1 (`len=4`) and Stage 2 (`len=16`) in registers using compile-time trigonometric constants (`cos(pi/8)`, `sin(pi/8)`, `sqrt(0.5)`), with `bfly4` marked `always_inline` (eliminating `1024` out-of-line function calls/hop under SDK `-Os`).
+   - Hot STFT/FFT kernels (`radix4_4_16_fused_stage`, `radix8_len128_stage`, `fft_complex`, `run_stage0_fft`..`run_stage3_ifft_ola`) compile with `optimize("O3,no-tree-loop-distribute-patterns")`, dropping Box App CPU by `~500 ticks`.
+   - `radix8_len128_stage()` & `radix4_stage_inlined<Inverse>()`: Fuses the middle three Radix-2 stages (`len = 32, 64, 128`), hoists the `j` loop outermost so twiddle lookups & sign flips happen once per `j` (`16x` / `4x` fewer loads), peels `j = 0`, and compiles `<Inverse>` without runtime branch overhead on outer passes.
+   - **Branchless Involution Swap + Sequential Window Load**: `bitrev_swaps[992]` replaces `2048` unpredictable `if (i < j)` branches in Stage 0 and Stage 3, while Stage 0 loads `in_ring` and `wa_active` sequentially in two contiguous segments.
+2. **Fused Unpack + Magnitude Scan, Exact `kMid` 1-Sided Path & Pair-Stepped OLA**:
+   - `kOutZeroLen <= kHalfN / 2` (`1024 <= 1024` Guitar, `688 <= 1024` Bass) keeps BOTH modes on the `if constexpr` 1-sided unpack/pack path (`zero` `nk` conjugate mirror work; `Stage 2` clears `1025` bins vs `2048`), followed by pair-stepped `Stage 3` OLA (`m += 2`, zero per-sample modulo/parity branching).
+   - Removal of the 12 kHz `lo_guide` side-FFT and shared `wa_active[4096]` (`double` Taylor-seeded phasor rebuild on mode switch) save `~23 KB` data SRAM, offsetting `-O3` code size cleanly (`162,688 B` total `fast_bytes`).
+3. **Peak Isolation, Sidelobe Suppression, Low-Skirt Cap & Slim Phase Propagation**:
+   - **Window-Skirt Sidelobe Suppression**: Within `+-4` bins of a dominant peak, sub-peaks `< 0.20 * mag[main]` (`<= -14 dB`) are popped/skipped (`for` + `while`), eliminating asymmetric-window sweep vertical lines (`-16.8 dB` at `60–400 Hz`) and `400–800 Hz` sawtooth spurs (`-13.0 dB`) without touching real chord tones.
+   - **Adaptive Lowest-Peak ROI Cap & Continuous Lowest-Peak Skirt Fade**: For `pi == 0`, `use_skirt = (n_peaks == 1u) || (peaks[0] >= 13u)` sets `low_margin = use_skirt ? 10 : 3` (`roi_s >= p - low_margin`); low guitar/bass chords (`peaks[0] < 13`, `< 152 Hz`) retain strict sub-fundamental blocking (`p - 3`), while single notes and sweeps (including sweeps with weak upper harmonics where `peaks[0] >= 13`) apply a $C^1$ smoothstep fade over `[k0_exact - 9.0, k0_exact - 3.0)` on `pi == 0` in `Stage 2` to eliminate integer `p - 5` bin-crossing vertical stripes (`200–270 Hz` low-end `20–115 Hz` median `-62.4 → -74.8 dB`, harmonic sweep `-60.0 → -75.9 dB`).
+   - **Thresholded Neighborhood Phase Propagation**: Propagates `synth_angle` across `[p-1..p+1]` only when `mag[p +/- 1] >= 0.15f * mag[p]`, eliminating unnecessary `fast_atan2f` divisions in dense spectra.
 4. **Click-Free Mode Switch & Avoidance of SDK `memset`**:
-   - `reset_for_mode_switch()` uses `zero_floats()` (tagged `optimize("no-tree-loop-distribute-patterns")`) on `ola_ring`, resets IIR/flux state, arms a 3 ms crossfade (`bypass_fade = 0.0f`), and sets `mode_warmup = 2u`.
+   - `reset_for_mode_switch()` uses `zero_floats()` (tagged `optimize("no-tree-loop-distribute-patterns")`) on `ola_ring`, resets IIR/flux state, arms a 3 ms crossfade (`bypass_fade = 0.0f`), sets `mode_warmup = 2u`, and calls `rebuild_wa_active()` without triggering any trig functions.
 
 ---
 
@@ -64,14 +66,14 @@ All DSP buffers live statically inside `DropDsp` (no heap allocation):
 
 | Metric | `v0.6.0` (Guitar only) | `v0.7.0` (Final Unified `N=4096`) | Delta |
 | --- | --- | --- | --- |
-| Sound Module `state_size` (pack meta) | `94,776 B` | **`129,088 B`** | **`+34,312 B` (`+33.5 KB`)** |
-| Device Fast SRAM (`fast_bytes` total) | — | **`157,568 B`** (`245,348 B` free of `503,468 B`) | Fits DTCM/Fast SRAM comfortably |
-| Device PSRAM (`psram_bytes`) | — | **`29,528 B`** | — |
-| `.rpk` / Device Code Size | `15,340 B` | **`20,700 B`** (`code_used: 20,224 B`, 64 relocs) | `+5,360 B` |
+| Sound Module `state_size` (pack meta) | `94,776 B` | **`120,772 B`** (`120,784 B` desktop check) | **`+25,996 B`** (`-8.3 KB` below initial v0.7) |
+| Device Fast SRAM (`fast_bytes` total) | — | **`163,072 B`** | Fits DTCM/Fast SRAM inside Box App cleanly |
+| Device PSRAM (`psram_bytes`) | — | **`43,472 B`** | — |
+| `.rpk` / Device Code Size | `15,340 B` | **`34,644 B`** (`code_bytes: 34,048 B`, 64 relocs) | `-O3` unrolled hot DSP kernels |
 | Box App `.rpk` / `state_size` | `22,740 B` / `80 B` | **`22,892 B`** / `80 B` (`image: 22,704 B`) | `0 B` state increase (`reserved[5]` -> `reserved[4] + inst_mode`) |
 
-Major static layout changes in `DropDsp` (`+34.3 KB` net vs `v0.6.0`):
-- Shared `in_ring[4096]` (`+8 KB`), `spec_buf_re/im[2][776]` (`+1.4 KB` vs `[2][688]`), `out_re/im[2048]` (`+8 KB`), `mag_buf[2][772]` + `synth_angle[772]` (`+0.7 KB`), shared `twid_cos[4096]` (`+8 KB`, `twid_sin` via `-N/4` offset saving `16 KB`), `wa_guitar[4096]` + `wa_bass[4096]` + `ws_*[512]` (`+16 KB`), shared `bitrev_4096[2048]` (`+2 KB` vs `bitrev_guitar[1024]`), minus removed `12 kHz lo_guide` arrays (`~-7 KB`).
+Major static layout changes in `DropDsp` (net `120,772 B` at `12.00 kHz` BW):
+- Shared `in_ring[4096]` (`+8 KB`), `spec_buf_re/im[2][1024]` (`+2.7 KB` vs `[2][688]`), `out_re/im[2048]` (`+8 KB`), `mag_buf[2][1028]` + `synth_angle[1028]` + `lut_bin[1028]` (`+4 KB`), shared `twid_cos[4096]` (`+8 KB`, `twid_sin` via `-N/4` offset saving `16 KB`), shared `wa_active[4096]` + `ws_*[512]` (saves `16 KB` vs dual `wa_guitar`/`wa_bass`), branchless `bitrev_swaps[1024]` (`4 KB`), minus removed `12 kHz lo_guide` arrays (`~-7 KB`).
 
 ---
 
@@ -96,9 +98,10 @@ Implemented in [`../itg_drop_box/src/app.cpp`](../itg_drop_box/src/app.cpp):
 
 | Test (`-1` semitone drop) | Early `N=2048` GUITAR | Final `N=4096` GUITAR | Improvement |
 | --- | --- | --- | --- |
-| **Power Chord (`E2+B2+E3+B3`) Low-Band SNR** | `-0.02 dB` | **`+21.12 dB`** | **`+21.14 dB`** |
-| **Open Em 6-String Chord Low-Band SNR** | `-0.28 dB` | **`+19.27 dB`** | **`+19.55 dB`** |
-| **A Major Tight-3rd Chord Low-Band SNR** | `-2.17 dB` | **`+10.38 dB`** | **`+12.55 dB`** |
+| **Power Chord (`E2+B2+E3+B3`) Exact FFT SNR** | `-0.02 dB` | **`+22.98 dB`** (`+21.12 dB` low-band) | **`+23.00 dB`** |
+| **Open Em 6-String Chord Exact FFT SNR** | `-0.28 dB` | **`+22.96 dB`** (`+19.27 dB` low-band) | **`+23.24 dB`** |
+| **A Major Tight-3rd Chord Exact FFT SNR** | `-2.17 dB` | **`+11.68 dB`** (`+10.38 dB` low-band) | **`+13.85 dB`** |
+| **GUITAR Processed Bandwidth** | `9.00 kHz` (early) | **`12.00 kHz` (`1024 bins`)** | `+33%` upper-harmonic bandwidth (`<= 4266` budget) |
 | **Recorded Guitar `OFF` Re-Shift (`70–80 Hz` mud)** | `+19.4 dB` | **`+2.8 dB`** | **`-16.6 dB` mud removed** |
 | **Recorded Guitar `OFF` Re-Shift (`80–90 Hz` E2 fund.)** | `-15.1 dB` | **`-0.5 dB`** | **`+14.6 dB` restored** |
 | **Live Hardware Recording (`Drop-1` vs `OFF` half-step)** | Low-end roar | **`90–100 Hz: -0.5 dB`, `130–140 Hz: +0.4 dB`** | Visually & audibly clean |
@@ -114,6 +117,6 @@ Implemented in [`../itg_drop_box/src/app.cpp`](../itg_drop_box/src/app.cpp):
 
 ### C. Device CPU & Stability (`unit: 3160046836`, `firmware: 1.04`, `period = 5333 ticks`, `budget = 4266 ticks`)
 
-- **Final Box App + DSP (`entry: 97`, `GUITAR` mode active)**: `faults = 0`, `tripped = false`, `last_ticks = 3767` (`70.6%` period), `peak_ticks = 3864` (`72.5%` period), `dsp_average_ticks = 3903`, `audio_deadline_exceeded = false`, `stable = true`.
-- **Host Benchmark (`test_drop_v07.exe`)**: Guitar `18.07 us/block`, Bass `17.94 us/block` (0.99x ratio; faster than prior `19.82 us/block` Bass); all DSP pitch/latency/switch-safety & App state-machine tests passed.
-- **Resona Lab Verification (`resona-lab check`)**: Gate 1 & Gate 2 all 28 checks passed.
+- **Final Box App + DSP (`entry: 101`, `crc32: 856983247`, `12.00 kHz` `-O3` + sidelobe + harmonic-safe lowest-peak skirt fade)**: `faults = 0`, `tripped = false`, `last_ticks = 2275` (`42.7%` period), `peak_ticks = 3293` (`61.7%` period), `status.peak_ticks = 3493`, `[DSP] budget 66.1%–66.5%` (peak `78.5%`), `code_bytes = 35,968 B`, `fast_bytes = 164,992 B`.
+- **Host Benchmark (`test_drop_v07.exe`, `run_th.py`)**: Guitar `19.22 us/block`, Bass `17.19 us/block`; `200–270 Hz` low-band (`20–115 Hz`) sweep alias median `-75.8 dB` / max `-67.7 dB` (clean) and median `-75.9 dB` / max `-67.6 dB` (`-35 dB` 2f/3f harmonics), preserving `epow = 38.73 dB` / `amaj = 40.66 dB` (16k chord SNR); all DSP pitch/latency/switch-safety & App state-machine tests passed.
+- **Resona Lab Verification (`resona-lab check` & `resona-lab pack build`)**: Gate 1 (`state = 120,784 B` host / `120,776 B` device) & Gate 2 all checks passed.

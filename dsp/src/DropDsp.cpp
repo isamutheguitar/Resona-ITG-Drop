@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.cpp: v0.7.0 C++17 Templated 48kHz Native Hybrid MR-STFT Polyphonic Drop Shifter.
+// DropDsp.cpp: v0.7.1 C++17 Templated 48kHz Hybrid Dual-Band Polyphonic Drop Shifter.
 #include "DropDsp.hpp"
 #include <resona/math.h>
 
@@ -22,8 +22,8 @@ namespace {
 constexpr float kTwoPi = 6.28318530717959f;
 constexpr float kPi = 3.14159265358979f;
 constexpr float kInvTwoPi = 1.0f / kTwoPi;
-constexpr uint32_t kTwidN = DropDsp::kMaxN;                 // 4096
-constexpr uint32_t kTwidMask = kTwidN - 1u;                 // 4095
+constexpr uint32_t kTwidN = DropDsp::kMaxN;                 // 2048
+constexpr uint32_t kTwidMask = kTwidN - 1u;                 // 2047
 constexpr uint32_t kSinOff = kTwidN - (kTwidN >> 2u);       // +3*N/4 == -N/4 (cos(x - pi/2) = sin(x))
 
 static void zero_floats(float *dst, uint32_t count)
@@ -100,8 +100,8 @@ inline float fast_hypot_l1(float re, float im)
     return (ar > ai) ? (ar + 0.414f * ai) : (ai + 0.414f * ar);
 }
 
-// 32 Bark-scaled perceptual bands covering ~70 Hz (bin 3) to ~15.5 kHz (bin 660) @ N=2048
-// Scaled automatically at compile time by (N / 2048) for Bass N=4096.
+// 32 Bark-scaled perceptual bands covering ~70 Hz (bin 3) to ~15.5 kHz (bin 660) @ N=2048, 48 kHz.
+// LF band (@ 24 kHz) uses kClarityScale=2 (11.72 Hz/bin); HF band (@ 48 kHz) uses kClarityScale=1 (23.44 Hz/bin).
 constexpr uint16_t kClarityEdges[DropDsp::kFormantBands + 1u] = {
     3,   5,   7,   9,   12,  15,  18,  22,  26,  31,  37,  44,
     52,  61,  72,  84,  98,  114, 132, 152, 174, 198, 224, 252,
@@ -114,25 +114,60 @@ constexpr uint16_t kClarityCenters[DropDsp::kFormantBands] = {
     301, 337, 377, 421, 469, 520, 573, 630
 };
 
+template <bool Inverse>
 static inline void radix4_stage_inlined(float *re, float *im, uint32_t len_c,
                                         const float *twid_cos,
-                                        uint32_t len, float inv_sign, bool inverse) __attribute__((always_inline));
+                                        uint32_t len) __attribute__((always_inline));
+template <bool Inverse>
 static inline void radix4_stage_inlined(float *re, float *im, uint32_t len_c,
                                         const float *twid_cos,
-                                        uint32_t len, float inv_sign, bool inverse)
+                                        uint32_t len)
 {
     const uint32_t q = len >> 2u;
     const uint32_t tw_step = kTwidN / len;
-    for (uint32_t i = 0u; i < len_c; i += len) {
-        uint32_t idx1 = 0u;
-        for (uint32_t j = 0u; j < q; ++j) {
-            const uint32_t idx2 = (idx1 << 1u) & kTwidMask;
-            const uint32_t idx3 = (idx1 + idx2) & kTwidMask;
-            const float w1r = twid_cos[idx1], w1i = inv_sign * twid_sin_at(twid_cos, idx1);
-            const float w2r = twid_cos[idx2], w2i = inv_sign * twid_sin_at(twid_cos, idx2);
-            const float w3r = twid_cos[idx3], w3i = inv_sign * twid_sin_at(twid_cos, idx3);
 
-            const uint32_t p0 = i + j;
+    for (uint32_t i = 0u; i < len_c; i += len) {
+        const uint32_t p0 = i;
+        const uint32_t p1 = p0 + q;
+        const uint32_t p2 = p1 + q;
+        const uint32_t p3 = p2 + q;
+
+        const float x0r = re[p0], x0i = im[p0];
+        const float x1r = re[p1], x1i = im[p1];
+        const float x2r = re[p2], x2i = im[p2];
+        const float x3r = re[p3], x3i = im[p3];
+
+        const float t0r = x0r + x2r, t0i = x0i + x2i;
+        const float t1r = x0r - x2r, t1i = x0i - x2i;
+        const float t2r = x1r + x3r, t2i = x1i + x3i;
+        const float t3r = x1r - x3r, t3i = x1i - x3i;
+
+        if constexpr (Inverse) {
+            re[p0] = t0r + t2r; im[p0] = t0i + t2i;
+            re[p1] = t1r - t3i; im[p1] = t1i + t3r;
+            re[p2] = t0r - t2r; im[p2] = t0i - t2i;
+            re[p3] = t1r + t3i; im[p3] = t1i - t3r;
+        } else {
+            re[p0] = t0r + t2r; im[p0] = t0i + t2i;
+            re[p1] = t1r + t3i; im[p1] = t1i - t3r;
+            re[p2] = t0r - t2r; im[p2] = t0i - t2i;
+            re[p3] = t1r - t3i; im[p3] = t1i + t3r;
+        }
+    }
+
+    uint32_t idx1 = tw_step;
+    for (uint32_t j = 1u; j < q; ++j) {
+        const uint32_t idx2 = (idx1 << 1u) & kTwidMask;
+        const uint32_t idx3 = (idx1 + idx2) & kTwidMask;
+        const float w1r = twid_cos[idx1], s1 = twid_sin_at(twid_cos, idx1);
+        const float w2r = twid_cos[idx2], s2 = twid_sin_at(twid_cos, idx2);
+        const float w3r = twid_cos[idx3], s3 = twid_sin_at(twid_cos, idx3);
+        const float w1i = Inverse ? s1 : -s1;
+        const float w2i = Inverse ? s2 : -s2;
+        const float w3i = Inverse ? s3 : -s3;
+
+        for (uint32_t i = j; i < len_c; i += len) {
+            const uint32_t p0 = i;
             const uint32_t p1 = p0 + q;
             const uint32_t p2 = p1 + q;
             const uint32_t p3 = p2 + q;
@@ -150,58 +185,45 @@ static inline void radix4_stage_inlined(float *re, float *im, uint32_t len_c,
             const float t2r = x1r + x3r, t2i = x1i + x3i;
             const float t3r = x1r - x3r, t3i = x1i - x3i;
 
-            const float j3r = inverse ? -t3i : t3i;
-            const float j3i = inverse ? t3r : -t3r;
-
-            re[p0] = t0r + t2r; im[p0] = t0i + t2i;
-            re[p1] = t1r + j3r; im[p1] = t1i + j3i;
-            re[p2] = t0r - t2r; im[p2] = t0i - t2i;
-            re[p3] = t1r - j3r; im[p3] = t1i - j3i;
-
-            idx1 += tw_step;
+            if constexpr (Inverse) {
+                re[p0] = t0r + t2r; im[p0] = t0i + t2i;
+                re[p1] = t1r - t3i; im[p1] = t1i + t3r;
+                re[p2] = t0r - t2r; im[p2] = t0i - t2i;
+                re[p3] = t1r + t3i; im[p3] = t1i - t3r;
+            } else {
+                re[p0] = t0r + t2r; im[p0] = t0i + t2i;
+                re[p1] = t1r + t3i; im[p1] = t1i - t3r;
+                re[p2] = t0r - t2r; im[p2] = t0i - t2i;
+                re[p3] = t1r - t3i; im[p3] = t1i + t3r;
+            }
         }
+        idx1 += tw_step;
     }
 }
 
-static inline void radix2_stage_inlined(float *re, float *im, uint32_t len_c,
-                                        const float *twid_cos,
-                                        uint32_t len, float inv_sign) __attribute__((always_inline));
-static inline void radix2_stage_inlined(float *re, float *im, uint32_t len_c,
-                                        const float *twid_cos,
-                                        uint32_t len, float inv_sign)
-{
-    const uint32_t q = len >> 1u;
-    const uint32_t tw_step = kTwidN / len;
-    for (uint32_t i = 0u; i < len_c; i += len) {
-        uint32_t idx = 0u;
-        for (uint32_t j = 0u; j < q; ++j) {
-            const float wr = twid_cos[idx];
-            const float wi = inv_sign * twid_sin_at(twid_cos, idx);
-            const uint32_t p0 = i + j;
-            const uint32_t p1 = p0 + q;
-            const float ur = re[p0], ui = im[p0];
-            const float vr = re[p1] * wr - im[p1] * wi;
-            const float vi = re[p1] * wi + im[p1] * wr;
-            re[p0] = ur + vr; im[p0] = ui + vi;
-            re[p1] = ur - vr; im[p1] = ui - vi;
-            idx += tw_step;
-        }
-    }
-}
+#if defined(__GNUC__) && !defined(__clang__)
+#define ITG_HOT_OPT __attribute__((optimize("O3,no-tree-loop-distribute-patterns")))
+#else
+#define ITG_HOT_OPT
+#endif
 
-static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool inverse) __attribute__((noinline));
+static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool inverse)
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("O3,no-tree-loop-distribute-patterns")));
+#else
+    __attribute__((noinline));
+#endif
 static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool inverse)
 {
     const float inv_sign = inverse ? 1.0f : -1.0f;
-    constexpr float kC1 = 0.9238795325f;   // cos(pi/8)
-    constexpr float kS1 = 0.3826834324f;   // sin(pi/8)
-    constexpr float kD  = 0.7071067812f;   // cos(pi/4) = sin(pi/4)
+    constexpr float kC1 = 0.9238795325f;
+    constexpr float kS1 = 0.3826834324f;
+    constexpr float kD  = 0.7071067812f;
     const float s1 = inv_sign * kS1;
     const float c1 = kC1;
     const float d  = inv_sign * kD;
 
     for (uint32_t i = 0u; i < len_c; i += 16u) {
-        // Stage 1 (len=4) into local y[0..15]
         float yr[16], yi[16];
         for (uint32_t g = 0u; g < 16u; g += 4u) {
             const uint32_t p = i + g;
@@ -221,8 +243,7 @@ static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool i
             yr[g + 3u] = t1r - j3r; yi[g + 3u] = t1i - j3i;
         }
 
-        // Stage 2 (len=16, q=4): j=0..3 using exact constants
-        auto bfly4 = [&](uint32_t j, float x1r, float x1i, float x2r, float x2i, float x3r, float x3i) {
+        auto bfly4 = [&](uint32_t j, float x1r, float x1i, float x2r, float x2i, float x3r, float x3i) __attribute__((always_inline)) {
             const float x0r = yr[j], x0i = yi[j];
             const float t0r = x0r + x2r, t0i = x0i + x2i;
             const float t1r = x0r - x2r, t1i = x0i - x2i;
@@ -237,10 +258,8 @@ static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool i
             re[p + 12u] = t1r - j3r; im[p + 12u] = t1i - j3i;
         };
 
-        // j=0: W=(1,0)
         bfly4(0u, yr[4], yi[4], yr[8], yi[8], yr[12], yi[12]);
 
-        // j=1: w1=(kC1, s1), w2=(kD, d), w3=(kS1, inv_sign*kC1)
         {
             const float c3 = kS1, s3 = inv_sign * kC1;
             bfly4(1u,
@@ -249,7 +268,6 @@ static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool i
                   yr[13] * c3 - yi[13] * s3, yr[13] * s3 + yi[13] * c3);
         }
 
-        // j=2: w1=(kD, d), w2=(0, inv_sign), w3=(-kD, d)
         {
             const float x2r = inverse ? -yi[10] : yi[10];
             const float x2i = inverse ?  yr[10] : -yr[10];
@@ -259,106 +277,12 @@ static void radix4_4_16_fused_stage(float *re, float *im, uint32_t len_c, bool i
                   -yr[14] * kD - yi[14] * d,   yr[14] * d - yi[14] * kD);
         }
 
-        // j=3: w1=(kS1, inv_sign*kC1), w2=(-kD, d), w3=(-kC1, -s1)
         {
             const float c1b = kS1, s1b = inv_sign * kC1;
             bfly4(3u,
                   yr[7] * c1b - yi[7] * s1b,    yr[7] * s1b + yi[7] * c1b,
                   -yr[11] * kD - yi[11] * d,    yr[11] * d - yi[11] * kD,
                   -yr[15] * c1 + yi[15] * s1,   -yr[15] * s1 - yi[15] * c1);
-        }
-    }
-}
-
-static void radix8_len128_stage(float *re, float *im, uint32_t len_c,
-                                const float *twid_cos,
-                                float inv_sign) __attribute__((noinline));
-static void radix8_len128_stage(float *re, float *im, uint32_t len_c,
-                                const float *twid_cos,
-                                float inv_sign)
-{
-    for (uint32_t i = 0u; i < len_c; i += 128u) {
-        for (uint32_t j = 0u; j < 16u; ++j) {
-            const uint32_t p0 = i + j;
-            const uint32_t p1 = p0 + 16u;
-            const uint32_t p2 = p0 + 32u;
-            const uint32_t p3 = p0 + 48u;
-            const uint32_t p4 = p0 + 64u;
-            const uint32_t p5 = p0 + 80u;
-            const uint32_t p6 = p0 + 96u;
-            const uint32_t p7 = p0 + 112u;
-
-            float r0 = re[p0], i0 = im[p0];
-            float r1 = re[p1], i1 = im[p1];
-            float r2 = re[p2], i2 = im[p2];
-            float r3 = re[p3], i3 = im[p3];
-            float r4 = re[p4], i4 = im[p4];
-            float r5 = re[p5], i5 = im[p5];
-            float r6 = re[p6], i6 = im[p6];
-            float r7 = re[p7], i7 = im[p7];
-
-            // Pass A: len=32 (tw_step = 128)
-            {
-                const uint32_t idx32 = j << 7u;
-                const float wr = twid_cos[idx32];
-                const float wi = inv_sign * twid_sin_at(twid_cos, idx32);
-                float vr = r1 * wr - i1 * wi, vi = r1 * wi + i1 * wr;
-                r1 = r0 - vr; i1 = i0 - vi; r0 = r0 + vr; i0 = i0 + vi;
-                vr = r3 * wr - i3 * wi; vi = r3 * wi + i3 * wr;
-                r3 = r2 - vr; i3 = i2 - vi; r2 = r2 + vr; i2 = i2 + vi;
-                vr = r5 * wr - i5 * wi; vi = r5 * wi + i5 * wr;
-                r5 = r4 - vr; i5 = i4 - vi; r4 = r4 + vr; i4 = i4 + vi;
-                vr = r7 * wr - i7 * wi; vi = r7 * wi + i7 * wr;
-                r7 = r6 - vr; i7 = i6 - vi; r6 = r6 + vr; i6 = i6 + vi;
-            }
-
-            // Pass B: len=64 (tw_step = 64, q = 32; +16 => +pi/2 rotation)
-            {
-                const uint32_t idx64 = j << 6u;
-                const float c64 = twid_cos[idx64];
-                const float s64 = inv_sign * twid_sin_at(twid_cos, idx64);
-                // w(theta + pi/2) = (-sin(theta), inv_sign * cos(theta)) = (-s64 * inv_sign, inv_sign * c64) -> wait:
-                // Since s64 = inv_sign * sin(theta), (-sin(theta), inv_sign * cos(theta)) = (-inv_sign * s64, inv_sign * c64)
-                const float wbr = -inv_sign * s64;
-                const float wbi = inv_sign * c64;
-
-                float vr = r2 * c64 - i2 * s64, vi = r2 * s64 + i2 * c64;
-                r2 = r0 - vr; i2 = i0 - vi; r0 = r0 + vr; i0 = i0 + vi;
-                vr = r3 * wbr - i3 * wbi; vi = r3 * wbi + i3 * wbr;
-                r3 = r1 - vr; i3 = i1 - vi; r1 = r1 + vr; i1 = i1 + vi;
-                vr = r6 * c64 - i6 * s64; vi = r6 * s64 + i6 * c64;
-                r6 = r4 - vr; i6 = i4 - vi; r4 = r4 + vr; i4 = i4 + vi;
-                vr = r7 * wbr - i7 * wbi; vi = r7 * wbi + i7 * wbr;
-                r7 = r5 - vr; i7 = i5 - vi; r5 = r5 + vr; i5 = i5 + vi;
-            }
-
-            // Pass C: len=128 (tw_step = 32, q = 64)
-            {
-                const uint32_t idxA = j << 5u;
-                const uint32_t idxB = idxA + 512u;
-                const float cA = twid_cos[idxA], sA = inv_sign * twid_sin_at(twid_cos, idxA);
-                const float cB = twid_cos[idxB], sB = inv_sign * twid_sin_at(twid_cos, idxB);
-                const float cC = -inv_sign * sA, sC = inv_sign * cA;
-                const float cD = -inv_sign * sB, sD = inv_sign * cB;
-
-                float vr = r4 * cA - i4 * sA, vi = r4 * sA + i4 * cA;
-                r4 = r0 - vr; i4 = i0 - vi; r0 = r0 + vr; i0 = i0 + vi;
-                vr = r5 * cB - i5 * sB; vi = r5 * sB + i5 * cB;
-                r5 = r1 - vr; i5 = i1 - vi; r1 = r1 + vr; i1 = i1 + vi;
-                vr = r6 * cC - i6 * sC; vi = r6 * sC + i6 * cC;
-                r6 = r2 - vr; i6 = i2 - vi; r2 = r2 + vr; i2 = i2 + vi;
-                vr = r7 * cD - i7 * sD; vi = r7 * sD + i7 * cD;
-                r7 = r3 - vr; i7 = i3 - vi; r3 = r3 + vr; i3 = i3 + vi;
-            }
-
-            re[p0] = r0; im[p0] = i0;
-            re[p1] = r1; im[p1] = i1;
-            re[p2] = r2; im[p2] = i2;
-            re[p3] = r3; im[p3] = i3;
-            re[p4] = r4; im[p4] = i4;
-            re[p5] = r5; im[p5] = i5;
-            re[p6] = r6; im[p6] = i6;
-            re[p7] = r7; im[p7] = i7;
         }
     }
 }
@@ -376,37 +300,36 @@ static inline void smooth_band_env(float *env, uint32_t n)
     }
 }
 
-static void calc_butterworth_hpf(float fc_hz, float fs_hz,
-                                 float &b0, float &b1, float &b2, float &a1, float &a2)
+static void calc_butterworth_hpf(float fc_hz, float fs_hz, float *c)
 {
     const float w0 = kTwoPi * fc_hz / fs_hz;
     const float cs = resona_cosf(w0);
     const float sn = resona_sinf(w0);
     const float alpha_q = sn / (2.0f * 0.70710678f);
     const float a0_inv = 1.0f / (1.0f + alpha_q);
-    b0 = (0.5f * (1.0f + cs)) * a0_inv;
-    b1 = -(1.0f + cs) * a0_inv;
-    b2 = b0;
-    a1 = (-2.0f * cs) * a0_inv;
-    a2 = (1.0f - alpha_q) * a0_inv;
+    c[0] = (0.5f * (1.0f + cs)) * a0_inv;   // b0
+    c[1] = -(1.0f + cs) * a0_inv;           // b1
+    c[2] = c[0];                            // b2
+    c[3] = (-2.0f * cs) * a0_inv;           // a1
+    c[4] = (1.0f - alpha_q) * a0_inv;       // a2
 }
 
 template <uint32_t N, uint32_t H, uint32_t M, uint32_t RiseLen>
-static void init_stft_windows(float *wa, float *ws)
+static void init_band_windows(float *wa, float *ws)
 {
     constexpr uint32_t kHalfN = N / 2u;
     constexpr uint32_t kWaTail = M / 2u;
     constexpr uint32_t nc = N - kWaTail;
-    for (uint32_t n = 0u; n < N; ++n) {
-        if (n < RiseLen) {
-            const float u = static_cast<float>(n) / static_cast<float>(RiseLen);
-            wa[n] = 0.5f * (1.0f - resona_cosf(kPi * u));
-        } else if (n < nc) {
-            wa[n] = 1.0f;
-        } else {
-            const float u = static_cast<float>(n - nc) / static_cast<float>(kWaTail);
-            wa[n] = 0.5f * (1.0f + resona_cosf(kPi * u));
-        }
+
+    for (uint32_t n = 0u; n < RiseLen; ++n) {
+        wa[n] = 0.5f * (1.0f - resona_cosf(kPi * static_cast<float>(n) / static_cast<float>(RiseLen)));
+    }
+    for (uint32_t n = RiseLen; n < nc; ++n) {
+        wa[n] = 1.0f;
+    }
+    for (uint32_t n = nc; n < N; ++n) {
+        const float u = static_cast<float>(n - nc) / static_cast<float>(kWaTail);
+        wa[n] = 0.5f * (1.0f + resona_cosf(kPi * u));
     }
 
     for (uint32_t m = 0u; m < M; ++m) {
@@ -416,8 +339,7 @@ static void init_stft_windows(float *wa, float *ws)
     float colasum[H];
     for (uint32_t r = 0u; r < H; ++r) colasum[r] = 0.0f;
     for (uint32_t m = 0u; m < M; ++m) {
-        const uint32_t n_idx = (N - M) + m;
-        colasum[m % H] += wa[n_idx] * ws[m];
+        colasum[m % H] += wa[(N - M) + m] * ws[m];
     }
     const float inv_halfn = 1.0f / static_cast<float>(kHalfN);
     for (uint32_t m = 0u; m < M; ++m) {
@@ -426,43 +348,78 @@ static void init_stft_windows(float *wa, float *ws)
     }
 }
 
+template <bool IsLf, bool IsBass>
+constexpr uint32_t band_spec_max()
+{
+    if constexpr (IsLf) return DropDsp::kLfSpecMax;     // 40 bins (< 469 Hz @ 24 kHz)
+    else if constexpr (IsBass) return 340u;             // ~7.97 kHz @ 48 kHz
+    else return DropDsp::kHfSpecMax;                    // 512 bins = 12.00 kHz @ 48 kHz
+}
+
+template <bool IsLf, bool IsBass>
+constexpr uint32_t band_out_zero_len()
+{
+    if constexpr (IsLf) return 40u;
+    else if constexpr (IsBass) return 344u;
+    else return 512u;
+}
+
 }  // namespace
 
 void DropDsp::init_tables()
 {
-    // 1) Dual 48 kHz 2nd-order Butterworth HPF coefficients (Guitar: 45 Hz, Bass: 22 Hz for 5-str B0)
-    calc_butterworth_hpf(45.0f, fs, hpf_g_b0, hpf_g_b1, hpf_g_b2, hpf_g_a1, hpf_g_a2);
-    calc_butterworth_hpf(22.0f, fs, hpf_b_b0, hpf_b_b1, hpf_b_b2, hpf_b_a1, hpf_b_a2);
+    // 1) Dual-rate Butterworth HPFs: HF runs @ fs (48 kHz), LF runs @ fs/2 (24 kHz)
+    calc_butterworth_hpf(45.0f, fs, hpf_hf_g);
+    calc_butterworth_hpf(22.0f, fs, hpf_hf_b);
+    calc_butterworth_hpf(45.0f, fs * 0.5f, hpf_lf_g);
+    calc_butterworth_hpf(22.0f, fs * 0.5f, hpf_lf_b);
 
-    // 2) Shared cosine LUT of length kMaxN = 4096 (twid_sin derived via -N/4 phase offset)
+    // 2) 23-tap Blackman-Harris Halfband FIR odd symmetric taps (DC gain = 1.0)
+    float hb_sum = 0.0f;
+    for (uint32_t k = 0u; k < 6u; ++k) {
+        const float d = static_cast<float>(2u * k + 1u);
+        const float n = 11.0f + d;
+        const float w = 0.35875f - 0.48829f * resona_cosf(kTwoPi * n / 22.0f)
+                      + 0.14128f * resona_cosf(2.0f * kTwoPi * n / 22.0f)
+                      - 0.01168f * resona_cosf(3.0f * kTwoPi * n / 22.0f);
+        const float s = resona_sinf(0.5f * kPi * d) / (kPi * d);
+        hb_h[k] = w * s;
+        hb_sum += 2.0f * hb_h[k];
+    }
+    const float hb_scale = 0.5f / hb_sum;
+    for (uint32_t k = 0u; k < 6u; ++k) hb_h[k] *= hb_scale;
+
+    // 3) Shared cosine LUT of length kMaxN = 2048 (8 KB)
     for (uint32_t k = 0u; k < kMaxN; ++k) {
-        const float ang = kTwoPi * static_cast<float>(k) / static_cast<float>(kMaxN);
-        twid_cos[k] = resona_cosf(ang);
+        twid_cos[k] = resona_cosf(kTwoPi * static_cast<float>(k) / static_cast<float>(kMaxN));
     }
 
-    // 3) Palindromic Radix-(4, 4, 2, 2, 2, 4, 4) permutation for kMaxHalfN = 2048 (exact involution)
+    // 4) Palindromic Radix-(4, 4, 4, 4, 4) swap pairs for HalfN = 1024
+    num_bitrev_swaps = 0u;
     for (uint32_t i = 0u; i < kMaxHalfN; ++i) {
-        uint32_t r = ((i >> 0u) & 3u) << 9u;
-        r |= ((i >> 2u) & 3u) << 7u;
-        r |= ((i >> 4u) & 1u) << 6u;
-        r |= ((i >> 5u) & 1u) << 5u;
-        r |= ((i >> 6u) & 1u) << 4u;
-        r |= ((i >> 7u) & 3u) << 2u;
-        r |= ((i >> 9u) & 3u);
-        bitrev_4096[i] = static_cast<uint16_t>(r);
+        uint32_t r = ((i >> 0u) & 3u) << 8u;
+        r |= ((i >> 2u) & 3u) << 6u;
+        r |= ((i >> 4u) & 3u) << 4u;
+        r |= ((i >> 6u) & 3u) << 2u;
+        r |= ((i >> 8u) & 3u);
+        if (i < r) {
+            bitrev_swaps[num_bitrev_swaps++] = {static_cast<uint16_t>(i), static_cast<uint16_t>(r)};
+        }
     }
 
-    // 4) Precompute Guitar (N=4096, Tukey r=3072) and Bass (N=4096, Hann r=3840) windows
-    init_stft_windows<4096u, 128u, 512u, 3072u>(wa_guitar, ws_guitar);
-    init_stft_windows<4096u, 128u, 512u, 3840u>(wa_bass, ws_bass);
+    // 5) Analysis & synthesis windows (all initialized once)
+    init_band_windows<kMaxN, kLfH, kLfM, 1536u>(wa_lf_guitar, ws_lf_guitar);
+    init_band_windows<kMaxN, kLfH, kLfM, 1920u>(wa_lf_bass, ws_lf_bass);
+    init_band_windows<kMaxN, kHfH, kHfM, 1792u>(wa_hf, ws_hf_guitar);
+    for (uint32_t m = 0u; m < kHfM; ++m) ws_hf_bass[m] = ws_hf_guitar[m];
 
-    // 5) 8-point Blackman-Windowed Sinc LUT (129 x 8 entries; <= -70 dB sidelobe leakage)
+    // 6) 8-point Blackman-Windowed Sinc LUT (129 x 8 entries)
     for (uint32_t fi = 0u; fi <= kKernelLutN; ++fi) {
         const float f = static_cast<float>(fi) / static_cast<float>(kKernelLutN);
         float w[8];
         float wsum = 0.0f;
         for (int32_t j = 0; j < 8; ++j) {
-            const float d = static_cast<float>(j - 3) - f;  // -3..+4 relative to m0
+            const float d = static_cast<float>(j - 3) - f;
             const float ad = absf(d);
             float kw = 0.0f;
             if (ad < 1e-5f) {
@@ -475,30 +432,15 @@ void DropDsp::init_tables()
             wsum += kw;
         }
         const float inv_sum = (wsum > 1e-6f) ? (1.0f / wsum) : 1.0f;
-        for (int32_t j = 0; j < 8; ++j) {
-            kernel_lut[fi][j] = w[j] * inv_sum;
-        }
+        for (int32_t j = 0; j < 8; ++j) kernel_lut[fi][j] = w[j] * inv_sum;
     }
 }
 
-template <bool IsBass>
-constexpr uint32_t mode_spec_max()
+template <bool IsLf, bool IsBass>
+void DropDsp::rebuild_step_lut_band()
 {
-    if constexpr (IsBass) return 680u;       // ~7.97 kHz @ N=4096, 48 kHz
-    else return 768u;                        //  9.00 kHz @ N=4096, 48 kHz
-}
-
-template <bool IsBass>
-constexpr uint32_t mode_out_zero_len()
-{
-    if constexpr (IsBass) return 688u;
-    else return 776u;
-}
-
-template <bool IsBass, uint32_t N>
-void DropDsp::rebuild_step_lut_mode()
-{
-    constexpr uint32_t kSpecMax = mode_spec_max<IsBass>();
+    auto &band = band_state<IsLf>();
+    constexpr uint32_t kSpecMax = band_spec_max<IsLf, IsBass>();
     const float alpha = kDropAlpha[drop_step < DROP_COUNT ? drop_step : DROP_M3];
     const float lut_scale = static_cast<float>(kKernelLutN);
 
@@ -508,18 +450,78 @@ void DropDsp::rebuild_step_lut_mode()
         const float f = kf - static_cast<float>(m0);
         uint32_t idx = static_cast<uint32_t>(f * lut_scale + 0.5f);
         if (idx > kKernelLutN) idx = kKernelLutN;
-        lut_bin[k].m0 = static_cast<int16_t>(m0);
-        lut_bin[k].kidx = static_cast<uint16_t>(idx);
+        band.lut_bin[k].m0 = static_cast<int16_t>(m0);
+        band.lut_bin[k].kidx = static_cast<uint16_t>(idx);
     }
 }
 
 void DropDsp::rebuild_step_lut()
 {
     if (inst_mode == MODE_BASS) {
-        rebuild_step_lut_mode<true, 4096u>();
+        rebuild_step_lut_band<true, true>();
+        rebuild_step_lut_band<false, true>();
     } else {
-        rebuild_step_lut_mode<false, 4096u>();
+        rebuild_step_lut_band<true, false>();
+        rebuild_step_lut_band<false, false>();
     }
+}
+
+template <bool IsLf>
+void DropDsp::reset_band_full()
+{
+    auto &b = band_state<IsLf>();
+    constexpr uint32_t kOlaCap = IsLf ? kLfOlaCap : kHfOlaCap;
+    constexpr uint32_t kBufCap = IsLf ? kLfBufCap : kHfBufCap;
+
+    zero_floats(b.in_ring, kMaxN);
+    b.in_wr = 0u;
+    zero_floats(b.ola_ring, kOlaCap);
+    b.ola_rd = 0u;
+    b.hop_cnt = 0u;
+
+    zero_floats(b.spec_buf_re[0], kBufCap);
+    zero_floats(b.spec_buf_im[0], kBufCap);
+    zero_floats(b.spec_buf_re[1], kBufCap);
+    zero_floats(b.spec_buf_im[1], kBufCap);
+    zero_floats(b.mag_buf[0], kBufCap);
+    zero_floats(b.mag_buf[1], kBufCap);
+    zero_floats(b.synth_angle, kBufCap);
+
+    for (uint32_t i = 0u; i < kFormantBands; ++i) b.clarity_gain_sm[i] = 1.0f;
+    b.hist_idx = 0u;
+    b.mode_warmup = 2u;
+    b.prev_hf_flux = 0.0f;
+    b.prev_total_mag = 0.0f;
+    b.transient_hold = 0u;
+    b.onset_cooldown = 0u;
+    b.stage_max_mag = 0.0f;
+    b.stage_attack = 0.0f;
+    b.stage_in_transient = false;
+    b.stage_klim = (inst_mode == MODE_BASS) ? band_spec_max<IsLf, true>() : band_spec_max<IsLf, false>();
+    b.stage_n_peaks = 0u;
+    b.stage_k0_exact = 0.0f;
+}
+
+template <bool IsLf>
+void DropDsp::reset_band_fast()
+{
+    auto &b = band_state<IsLf>();
+    constexpr uint32_t kOlaCap = IsLf ? kLfOlaCap : kHfOlaCap;
+
+    zero_floats(b.ola_ring, kOlaCap);
+    b.ola_rd = 0u;
+    b.hop_cnt = 0u;
+    b.stage_n_peaks = 0u;
+    b.stage_max_mag = 0.0f;
+    b.stage_in_transient = false;
+    b.transient_hold = 0u;
+    b.onset_cooldown = 0u;
+    b.prev_hf_flux = 0.0f;
+    b.prev_total_mag = 0.0f;
+    b.mode_warmup = 2u;
+    b.stage_k0_exact = 0.0f;
+    b.stage_klim = (inst_mode == MODE_BASS) ? band_spec_max<IsLf, true>() : band_spec_max<IsLf, false>();
+    for (uint32_t i = 0u; i < kFormantBands; ++i) b.clarity_gain_sm[i] = 1.0f;
 }
 
 void DropDsp::init(float sample_rate)
@@ -527,9 +529,8 @@ void DropDsp::init(float sample_rate)
     fs = sample_rate > 1000.0f ? sample_rate : 48000.0f;
     bypass_fade_step = 1.0f / (0.003f * fs);
 
-    // Both Guitar and Bass use N=4096, H=128, M=512, and stage0@64:
-    // latency = (M - 1) + 64 = 575 samples (11.98 ms @ 48 kHz).
-    total_latency_48k = (kMaxM - 1u) + 64u;
+    // HF STFT latency = (512 - 1) + 64 = 575 samp; + 22 samp HB alignment = 597 samp (12.44 ms @ 48 kHz)
+    total_latency_48k = (kHfM - 1u) + 64u + kHbDelay48k;
 
     bypassed = false;
     inst_mode = MODE_GUITAR;
@@ -548,54 +549,39 @@ void DropDsp::reset()
     zero_floats(dry_ring, kMaxDryCap);
     dry_wr = 0u;
 
-    hpf_z1 = 0.0f;
-    hpf_z2 = 0.0f;
+    hpf_hf_z1 = 0.0f;
+    hpf_hf_z2 = 0.0f;
+    hpf_lf_z1 = 0.0f;
+    hpf_lf_z2 = 0.0f;
 
-    zero_floats(in_ring, kMaxN);
-    in_wr = 0u;
-    zero_floats(ola_ring, kMaxOlaCap);
-    ola_rd = 0u;
-    hop_cnt = 0u;
+    zero_floats(hb_down_ring, 32u);
+    hb_down_wr = 0u;
+    zero_floats(hb_up_ring, 32u);
+    hb_up_wr = 0u;
+    hb_phase = 0u;
+    lf_odd_hold = 0.0f;
 
-    zero_floats(spec_buf_re[0], kMaxOutZeroLen);
-    zero_floats(spec_buf_im[0], kMaxOutZeroLen);
-    zero_floats(spec_buf_re[1], kMaxOutZeroLen);
-    zero_floats(spec_buf_im[1], kMaxOutZeroLen);
-    zero_floats(mag_buf[0], kMaxSpecMax + 4u);
-    zero_floats(mag_buf[1], kMaxSpecMax + 4u);
-    zero_floats(synth_angle, kMaxSpecMax + 4u);
+    zero_floats(hf_del_ring, 32u);
+    hf_del_wr = 0u;
 
-    for (uint32_t b = 0u; b < kFormantBands; ++b) clarity_gain_sm[b] = 1.0f;
-    hist_idx = 0u;
-    mode_warmup = 2u;
-    prev_hf_flux = 0.0f;
-    prev_total_mag = 0.0f;
-    transient_hold = 0u;
-    onset_cooldown = 0u;
-    stage_max_mag = 0.0f;
-    stage_attack = 0.0f;
-    stage_in_transient = false;
-    stage_klim = (inst_mode == MODE_BASS) ? mode_spec_max<true>() : mode_spec_max<false>();
-    stage_n_peaks = 0u;
+    reset_band_full<true>();
+    reset_band_full<false>();
 }
 
 void DropDsp::reset_for_mode_switch()
 {
-    // Ultra-lightweight O(M) clear for real-time audio callback
     bypass_fade = 0.0f;  // 3 ms click-free fade-in
-    zero_floats(ola_ring, kMaxOlaCap);
-    ola_rd = 0u;
-    hop_cnt = 0u;
-    stage_n_peaks = 0u;
-    stage_max_mag = 0.0f;
-    stage_in_transient = false;
-    transient_hold = 0u;
-    onset_cooldown = 0u;
-    prev_hf_flux = 0.0f;
-    prev_total_mag = 0.0f;
-    mode_warmup = 2u;
-    stage_klim = (inst_mode == MODE_BASS) ? mode_spec_max<true>() : mode_spec_max<false>();
-    for (uint32_t b = 0u; b < kFormantBands; ++b) clarity_gain_sm[b] = 1.0f;
+    zero_floats(hb_down_ring, 32u);
+    hb_down_wr = 0u;
+    zero_floats(hb_up_ring, 32u);
+    hb_up_wr = 0u;
+    hb_phase = 0u;
+    lf_odd_hold = 0.0f;
+    zero_floats(hf_del_ring, 32u);
+    hf_del_wr = 0u;
+
+    reset_band_fast<true>();
+    reset_band_fast<false>();
 }
 
 void DropDsp::set_param(uint32_t index, float value)
@@ -625,7 +611,6 @@ void DropDsp::set_param(uint32_t index, float value)
             const uint32_t next_mode = (value >= 0.5f) ? MODE_BASS : MODE_GUITAR;
             if (next_mode != inst_mode) {
                 inst_mode = next_mode;
-                total_latency_48k = (kMaxM - 1u) + 64u;
                 reset_for_mode_switch();
                 rebuild_step_lut();
             }
@@ -636,73 +621,81 @@ void DropDsp::set_param(uint32_t index, float value)
     }
 }
 
-template <uint32_t HalfN>
-void DropDsp::fft_complex(float *re, float *im, bool inverse) const
+template <bool Inverse>
+ITG_HOT_OPT void DropDsp::fft_complex_1024(float *re, float *im) const
 {
-    radix4_4_16_fused_stage(re, im, HalfN, inverse);
-
-    const float inv_sign = inverse ? 1.0f : -1.0f;
-    if constexpr (HalfN == 1024u) {
-        radix4_stage_inlined(re, im, HalfN, twid_cos, 64u, inv_sign, inverse);
-        radix4_stage_inlined(re, im, HalfN, twid_cos, 256u, inv_sign, inverse);
-        radix4_stage_inlined(re, im, HalfN, twid_cos, 1024u, inv_sign, inverse);
-    } else {
-        // 2048 complex: Palindromic Radix-(4, 4, 8, 4, 4)
-        radix8_len128_stage(re, im, HalfN, twid_cos, inv_sign);
-        radix4_stage_inlined(re, im, HalfN, twid_cos, 512u, inv_sign, inverse);
-        radix4_stage_inlined(re, im, HalfN, twid_cos, 2048u, inv_sign, inverse);
-    }
+    radix4_4_16_fused_stage(re, im, kMaxHalfN, Inverse);
+    radix4_stage_inlined<Inverse>(re, im, kMaxHalfN, twid_cos, 64u);
+    radix4_stage_inlined<Inverse>(re, im, kMaxHalfN, twid_cos, 256u);
+    radix4_stage_inlined<Inverse>(re, im, kMaxHalfN, twid_cos, 1024u);
 }
 
-template <bool IsBass, uint32_t N, uint32_t M>
-void DropDsp::run_stage0_fft()
+template <bool IsLf>
+ITG_HOT_OPT void DropDsp::run_stage0_fft()
 {
-    constexpr uint32_t kHalfN = N / 2u;
+    constexpr uint32_t N = kMaxN;
+    constexpr uint32_t kHalfN = kMaxHalfN;
+    constexpr uint32_t M = IsLf ? kLfM : kHfM;
     constexpr uint32_t kWaTail = M / 2u;
     constexpr uint32_t nc = N - kWaTail;
     constexpr uint32_t mask = N - 1u;
+    constexpr uint32_t kSplitT = kWaTail >> 1u;
 
-    const float *wa = mode_wa<IsBass>();
-    const uint16_t *bitrev = bitrev_4096;
+    const auto &b = band_state<IsLf>();
+    const float *wa = active_wa<IsLf>();
+    const SwapPair *swaps = bitrev_swaps;
+    const uint32_t n_swaps = num_bitrev_swaps;
 
-    // 1. Load 48 kHz windowed frame directly into bit-reversed out_re/im & run complex FFT
-    for (uint32_t r = 0u; r < kHalfN; ++r) {
-        const uint32_t br2 = 2u * static_cast<uint32_t>(bitrev[r]);
-        const uint32_t n0 = (br2 + nc) & mask;
-        const uint32_t n1 = (n0 + 1u) & mask;
-        out_re[r] = in_ring[(in_wr + n0) & mask] * wa[n0];
-        out_im[r] = in_ring[(in_wr + n1) & mask] * wa[n1];
+    for (uint32_t t = 0u; t < kSplitT; ++t) {
+        const uint32_t n0 = nc + (t << 1u);
+        const uint32_t n1 = n0 + 1u;
+        out_re[t] = b.in_ring[(b.in_wr + n0) & mask] * wa[n0];
+        out_im[t] = b.in_ring[(b.in_wr + n1) & mask] * wa[n1];
+    }
+    for (uint32_t t = kSplitT; t < kHalfN; ++t) {
+        const uint32_t n0 = (t - kSplitT) << 1u;
+        const uint32_t n1 = n0 + 1u;
+        out_re[t] = b.in_ring[(b.in_wr + n0) & mask] * wa[n0];
+        out_im[t] = b.in_ring[(b.in_wr + n1) & mask] * wa[n1];
+    }
+    for (uint32_t s = 0u; s < n_swaps; ++s) {
+        const uint32_t i = swaps[s].a;
+        const uint32_t j = swaps[s].b;
+        const float tr = out_re[i]; out_re[i] = out_re[j]; out_re[j] = tr;
+        const float ti = out_im[i]; out_im[i] = out_im[j]; out_im[j] = ti;
     }
 
-    fft_complex<kHalfN>(out_re, out_im, false);
+    fft_complex_1024<false>(out_re, out_im);
 }
 
-template <bool IsBass, uint32_t N, uint32_t H>
-void DropDsp::run_stage1_peaks()
+template <bool IsLf, bool IsBass>
+ITG_HOT_OPT void DropDsp::run_stage1_peaks()
 {
-    constexpr uint32_t kHalfN = N / 2u;
-    constexpr uint32_t kScale = N / 2048u;
-    constexpr uint32_t kSpecMax = mode_spec_max<IsBass>();
-    constexpr uint32_t kOutZeroLen = mode_out_zero_len<IsBass>();
-    constexpr uint32_t kTwidScale = kTwidN / N;
+    constexpr uint32_t N = kMaxN;
+    constexpr uint32_t kHalfN = kMaxHalfN;
+    constexpr uint32_t H = IsLf ? kLfH : kHfH;
+    constexpr uint32_t kSpecMax = band_spec_max<IsLf, IsBass>();
+    constexpr uint32_t kOutZeroLen = band_out_zero_len<IsLf, IsBass>();
     constexpr uint32_t k_lim = kSpecMax;
-    constexpr uint32_t kHfBinStart = 32u * kScale;          // >= 750 Hz in both modes
-    constexpr uint32_t kTransientHoldHops = (H <= 128u) ? 2u : 1u;
-    constexpr uint32_t kOnsetCooldownHops = (H <= 128u) ? 18u : 9u;
-    constexpr float kFluxAlpha = (H <= 128u) ? 0.16f : 0.29f;
-    constexpr float kTotMagAlpha = (H <= 128u) ? 0.25f : 0.44f;
+    constexpr uint32_t kMinBin = IsLf ? 2u : 12u;
+    constexpr uint32_t kHfBinStart = IsLf ? 9999u : 32u;  // >= 750 Hz in HF band
+    constexpr uint32_t kTransientHoldHops = 2u;
+    constexpr uint32_t kOnsetCooldownHops = 18u;
+    constexpr float kFluxAlpha = 0.16f;
+    constexpr float kTotMagAlpha = 0.25f;
 
-    hist_idx ^= 1u;
-    const uint32_t cur = hist_idx;
-    const uint32_t prv = hist_idx ^ 1u;
-    float *spec_re = spec_buf_re[cur];
-    float *spec_im = spec_buf_im[cur];
-    const float *prev_spec_re = spec_buf_re[prv];
-    const float *prev_spec_im = spec_buf_im[prv];
-    float *mag = mag_buf[cur];
-    const float *prev_mag = mag_buf[prv];
+    auto &b = band_state<IsLf>();
+    b.hist_idx ^= 1u;
+    const uint32_t cur = b.hist_idx;
+    const uint32_t prv = b.hist_idx ^ 1u;
+    float *spec_re = b.spec_buf_re[cur];
+    float *spec_im = b.spec_buf_im[cur];
+    const float *prev_spec_re = b.spec_buf_re[prv];
+    const float *prev_spec_im = b.spec_buf_im[prv];
+    float *mag = b.mag_buf[cur];
+    const float *prev_mag = b.mag_buf[prv];
 
-    const bool warming_up = (mode_warmup > 0u);
+    const bool warming_up = (b.mode_warmup > 0u);
     float max_mag = 0.0f;
     float hf_flux = 0.0f;
     float hf_mag_sum = 0.0f;
@@ -712,12 +705,14 @@ void DropDsp::run_stage1_peaks()
 
     // 1. Fused Real-FFT spectrum unpack + magnitude & HF spectral flux scan
     {
-        constexpr uint32_t mid = kHalfN >> 1u;
+        constexpr uint32_t mid = kHalfN >> 1u;  // 512
         const float z0r = out_re[0], z0i = out_im[0];
         spec_re[0] = z0r + z0i;
         spec_im[0] = 0.0f;
-        spec_re[mid] = out_re[mid];
-        spec_im[mid] = -out_im[mid];
+        if constexpr (kOutZeroLen >= mid) {
+            spec_re[mid] = out_re[mid];
+            spec_im[mid] = -out_im[mid];
+        }
 
 #if ITG_DROP_BENCH_PASSTHROUGH
         out_re[0] = spec_re[0];
@@ -726,6 +721,21 @@ void DropDsp::run_stage1_peaks()
 #endif
 
         if constexpr (kOutZeroLen <= mid) {
+#if !ITG_DROP_BENCH_PASSTHROUGH
+            if constexpr (k_lim >= mid) {
+                const float mm = fast_hypot_l1(spec_re[mid], spec_im[mid]);
+                mag[mid] = mm;
+                total_mag += mm;
+                if (mm > max_mag) max_mag = mm;
+                if constexpr (mid >= kHfBinStart) {
+                    hf_mag_sum += mm;
+                    if (!warming_up) {
+                        const float diff = mm - prev_mag[mid];
+                        if (diff > 0.0f) hf_flux += diff;
+                    }
+                }
+            }
+#endif
             for (uint32_t k = 1u; k < kOutZeroLen; ++k) {
                 const uint32_t nk = kHalfN - k;
                 const float ar = out_re[k], ai = out_im[k];
@@ -735,9 +745,8 @@ void DropDsp::run_stage1_peaks()
                 const float or_ = 0.5f * (ai - bi);
                 const float oi  = 0.5f * (br - ar);
 
-                const uint32_t tw_idx = k * kTwidScale;
-                const float wc = twid_cos[tw_idx];
-                const float ws_ = -twid_sin_at(twid_cos, tw_idx);
+                const float wc = twid_cos[k];
+                const float ws_ = -twid_sin_at(twid_cos, k);
                 const float tr = wc * or_ - ws_ * oi;
                 const float ti = wc * oi  + ws_ * or_;
 
@@ -761,34 +770,9 @@ void DropDsp::run_stage1_peaks()
                 }
 #endif
             }
-        } else {
-            for (uint32_t k = 1u; k < mid; ++k) {
-                const uint32_t nk = kHalfN - k;
-                const float ar = out_re[k], ai = out_im[k];
-                const float br = out_re[nk], bi = -out_im[nk];
-                const float er = 0.5f * (ar + br);
-                const float ei = 0.5f * (ai + bi);
-                const float or_ = 0.5f * (ai - bi);
-                const float oi  = 0.5f * (br - ar);
-
-                const uint32_t tw_idx = k * kTwidScale;
-                const float wc = twid_cos[tw_idx];
-                const float ws_ = -twid_sin_at(twid_cos, tw_idx);
-                const float tr = wc * or_ - ws_ * oi;
-                const float ti = wc * oi  + ws_ * or_;
-
-                spec_re[k] = er + tr;
-                spec_im[k] = ei + ti;
-                if (nk < kOutZeroLen) {
-                    spec_re[nk] = er - tr;
-                    spec_im[nk] = -ei + ti;
-                }
-#if ITG_DROP_BENCH_PASSTHROUGH
-                out_re[k]  = er + tr;
-                out_im[k]  = ei + ti;
-                out_re[nk] = er - tr;
-                out_im[nk] = -ei + ti;
-#endif
+            // Note: k == mid handled above when k_lim >= mid; clear unused [mid+1..k_lim+2]
+            if constexpr (k_lim + 2u > mid) {
+                for (uint32_t k = mid + 1u; k <= k_lim + 2u; ++k) mag[k] = 0.0f;
             }
         }
     }
@@ -797,55 +781,46 @@ void DropDsp::run_stage1_peaks()
     const float alpha = kDropAlpha[drop_step < DROP_COUNT ? drop_step : DROP_M3];
     const float attack = attack_pct * 0.01f;
 
-    if constexpr (kOutZeroLen > (kHalfN >> 1u)) {
-        for (uint32_t k = 2u; k <= k_lim + 2u; ++k) {
-            const float m = fast_hypot_l1(spec_re[k], spec_im[k]);
-            mag[k] = m;
-            total_mag += m;
-            if (m > max_mag) max_mag = m;
-            if (k >= kHfBinStart) {
-                hf_mag_sum += m;
-                if (!warming_up) {
-                    const float diff = m - prev_mag[k];
-                    if (diff > 0.0f) hf_flux += diff;
-                }
-            }
+    // 2. Strict onset/transient detector (HF band @ 48 kHz)
+    bool onset_trig = false;
+    if (b.onset_cooldown > 0u) --b.onset_cooldown;
+    if constexpr (!IsLf) {
+        if (!warming_up && attack > 0.01f && b.onset_cooldown == 0u &&
+            total_mag > b.prev_total_mag * 1.12f &&
+            hf_flux > 2.60f * b.prev_hf_flux && hf_flux > 0.25f * hf_mag_sum &&
+            hf_flux > 2.0f && max_mag > 0.35f) {
+            onset_trig = true;
+            b.transient_hold = kTransientHoldHops;
+            b.onset_cooldown = kOnsetCooldownHops;
         }
     }
-
-    // 2. Strict onset/transient detector
-    bool onset_trig = false;
-    if (onset_cooldown > 0u) --onset_cooldown;
-    if (!warming_up && attack > 0.01f && onset_cooldown == 0u &&
-        total_mag > prev_total_mag * 1.12f &&
-        hf_flux > 2.60f * prev_hf_flux && hf_flux > 0.25f * hf_mag_sum &&
-        hf_flux > (2.0f * static_cast<float>(kScale)) && max_mag > 0.35f) {
-        onset_trig = true;
-        transient_hold = kTransientHoldHops;
-        onset_cooldown = kOnsetCooldownHops;
-    }
     if (warming_up) {
-        prev_hf_flux = 0.0f;
-        prev_total_mag = total_mag;
+        b.prev_hf_flux = 0.0f;
+        b.prev_total_mag = total_mag;
     } else {
-        prev_hf_flux += (hf_flux - prev_hf_flux) * kFluxAlpha;
-        prev_total_mag += (total_mag - prev_total_mag) * kTotMagAlpha;
+        b.prev_hf_flux += (hf_flux - b.prev_hf_flux) * kFluxAlpha;
+        b.prev_total_mag += (total_mag - b.prev_total_mag) * kTotMagAlpha;
     }
-    const bool in_transient = (transient_hold > 0u);
-    if (transient_hold > 0u) --transient_hold;
+    const bool in_transient = (b.transient_hold > 0u);
+    if (b.transient_hold > 0u) --b.transient_hold;
 
-    // 3. Peak extraction
-    constexpr uint32_t kModeMaxPeaks = IsBass ? 48u : 64u;
+    // 3. Peak extraction (LF uses 11.72 Hz/bin scale, HF uses 23.44 Hz/bin scale)
+    constexpr uint32_t kModeMaxPeaks = IsLf ? 24u : (IsBass ? 40u : 56u);
     constexpr float kRelFloorRatio = IsBass ? 5e-3f : 3e-3f;
-    constexpr uint32_t kMergeMinK = IsBass ? 30u : 52u;     // Bass >=351Hz, Guitar >=609Hz (protects chords)
+    constexpr uint32_t kMergeMinK = IsLf ? (IsBass ? 30u : 52u) : (IsBass ? 15u : 26u);
     uint16_t peaks[kMaxPeaks];
     uint32_t n_peaks = 0u;
     const float rel_floor = max_mag * kRelFloorRatio;
     const float peak_floor = (rel_floor > 2e-3f) ? rel_floor : 2e-3f;
-    for (uint32_t k = 2u; k < k_lim; ++k) {
+    for (uint32_t k = kMinBin; k < k_lim; ++k) {
         const float m = mag[k];
         if (m > peak_floor && m >= mag[k - 1u] && m >= mag[k + 1u]) {
-            // Suppress shallow M-shaped chirp/vibrato split peaks while preserving low/mid chords
+            while (n_peaks > 0u && (k - peaks[n_peaks - 1u]) <= 4u && mag[peaks[n_peaks - 1u]] < 0.20f * m) {
+                --n_peaks;
+            }
+            if (n_peaks > 0u && (k - peaks[n_peaks - 1u]) <= 4u && m < 0.20f * mag[peaks[n_peaks - 1u]]) {
+                continue;
+            }
             if (n_peaks > 0u && k >= kMergeMinK) {
                 const uint32_t prev_k = peaks[n_peaks - 1u];
                 if (k - prev_k <= 6u) {
@@ -867,11 +842,11 @@ void DropDsp::run_stage1_peaks()
     }
 
     // 4a. Precision Sub-Bin + Same-Bin Phase Lock & [p-1..p+1] Phase Propagation
-    stage_n_peaks = 0u;
+    b.stage_n_peaks = 0u;
     if (n_peaks > 0u && max_mag > 1e-4f) {
         constexpr float nom_scale = kTwoPi * static_cast<float>(H) / static_cast<float>(N);
-        constexpr uint32_t kTightSpacing = 7u * kScale;
-        uint32_t prev_b_end = 2u;
+        constexpr uint32_t kTightSpacing = IsLf ? 14u : 5u;
+        uint32_t prev_b_end = kMinBin;
         float next_psi[kMaxPeaks];
         float next_rot_ang[kMaxPeaks];
 
@@ -899,8 +874,15 @@ void DropDsp::run_stage1_peaks()
             const float delta_p = (absf(denom) > 1e-6f) ? clampf(0.5f * (ml - mr) / denom, -0.5f, 0.5f) : 0.0f;
             const float k_exact = static_cast<float>(p) + delta_p;
 
-            if (pi == 0u && p > 5u && roi_s < p - 3u) {
-                roi_s = p - 3u;     // Keep sub-fundamental window skirt out of lowest peak's ROI
+            if constexpr (IsLf) {
+                const bool use_skirt = (n_peaks == 1u) || (peaks[0] >= 13u);
+                if (pi == 0u) b.stage_k0_exact = use_skirt ? k_exact : 0.0f;
+                const uint32_t low_margin = use_skirt ? 10u : 3u;
+                if (pi == 0u && p > low_margin + 2u && roi_s < p - low_margin) {
+                    roi_s = p - low_margin;
+                }
+            } else {
+                if (pi == 0u) b.stage_k0_exact = 0.0f;
             }
             if (pi > 0u && (p - peaks[pi - 1u]) <= kTightSpacing) {
                 if (p > 1u && roi_s < p - 1u) roi_s = p - 1u;
@@ -908,8 +890,8 @@ void DropDsp::run_stage1_peaks()
             if (pi + 1u < n_peaks && (peaks[pi + 1u] - p) <= kTightSpacing) {
                 if (roi_e > p + 2u) roi_e = p + 2u;
             }
-            stage_roi_s[pi] = static_cast<uint16_t>(roi_s);
-            stage_roi_e[pi] = static_cast<uint16_t>(roi_e);
+            b.stage_roi_s[pi] = static_cast<uint16_t>(roi_s);
+            b.stage_roi_e[pi] = static_cast<uint16_t>(roi_e);
 
             const float cur_re = spec_re[p];
             const float cur_im = spec_im[p];
@@ -926,97 +908,112 @@ void DropDsp::run_stage1_peaks()
                 const float dev = wrap_pi(dphi - nom_p);
                 const float true_adv = nom_p + dev;
 
-                psi = wrap_pi(synth_angle[p] + alpha * true_adv);
-                if (onset_trig && p >= kHfBinStart && attack > 0.01f) {
-                    psi = wrap_pi(psi + attack * wrap_pi(theta_cur - psi));
+                psi = wrap_pi(b.synth_angle[p] + alpha * true_adv);
+                if constexpr (!IsLf) {
+                    if (onset_trig && p >= kHfBinStart && attack > 0.01f) {
+                        psi = wrap_pi(psi + attack * wrap_pi(theta_cur - psi));
+                    }
                 }
             }
 
             const float rot_ang = wrap_pi(psi - theta_cur);
             next_psi[pi] = psi;
             next_rot_ang[pi] = rot_ang;
-            lut_sincos(rot_ang, twid_cos, stage_rot_re[pi], stage_rot_im[pi]);
+            lut_sincos(rot_ang, twid_cos, b.stage_rot_re[pi], b.stage_rot_im[pi]);
         }
 
         for (uint32_t pi = 0u; pi < n_peaks; ++pi) {
             const uint32_t p = peaks[pi];
             const float rot_ang = next_rot_ang[pi];
-            const uint32_t roi_s = stage_roi_s[pi];
-            const uint32_t roi_e = stage_roi_e[pi];
+            const uint32_t roi_s = b.stage_roi_s[pi];
+            const uint32_t roi_e = b.stage_roi_e[pi];
+            const float side_floor = mag[p] * 0.15f;
 
-            synth_angle[p] = next_psi[pi];
-            if (p > 2u && p - 1u >= roi_s) {
-                synth_angle[p - 1u] = wrap_pi(fast_atan2f(spec_im[p - 1u], spec_re[p - 1u]) + rot_ang);
+            b.synth_angle[p] = next_psi[pi];
+            if (p > 2u && p - 1u >= roi_s && mag[p - 1u] >= side_floor) {
+                b.synth_angle[p - 1u] = wrap_pi(fast_atan2f(spec_im[p - 1u], spec_re[p - 1u]) + rot_ang);
             }
-            if (p + 1u < roi_e) {
-                synth_angle[p + 1u] = wrap_pi(fast_atan2f(spec_im[p + 1u], spec_re[p + 1u]) + rot_ang);
+            if (p + 1u < roi_e && mag[p + 1u] >= side_floor) {
+                b.synth_angle[p + 1u] = wrap_pi(fast_atan2f(spec_im[p + 1u], spec_re[p + 1u]) + rot_ang);
             }
         }
-        stage_n_peaks = n_peaks;
+        b.stage_n_peaks = n_peaks;
     } else {
-        for (uint32_t k = 0u; k <= k_lim + 2u; ++k) synth_angle[k] = 0.0f;
+        for (uint32_t k = 0u; k <= k_lim + 2u; ++k) b.synth_angle[k] = 0.0f;
     }
 
-    if (warming_up) --mode_warmup;
-    stage_max_mag = max_mag;
-    stage_attack = attack;
-    stage_in_transient = in_transient;
-    stage_klim = k_lim;
+    if (warming_up) --b.mode_warmup;
+    b.stage_max_mag = max_mag;
+    b.stage_attack = attack;
+    b.stage_in_transient = in_transient;
+    b.stage_klim = k_lim;
 #endif
 }
 
-template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>
-void DropDsp::run_main_stage0()
-{
-    run_stage0_fft<IsBass, N, M>();
-    run_stage1_peaks<IsBass, N, H>();
-}
-
-template <bool IsBass, uint32_t N, uint32_t H>
-void DropDsp::run_stage2_scatter()
+template <bool IsLf, bool IsBass>
+ITG_HOT_OPT void DropDsp::run_stage2_scatter()
 {
 #if !ITG_DROP_BENCH_PASSTHROUGH
-    constexpr uint32_t kHalfN = N / 2u;
-    constexpr uint32_t kScale = N / 2048u;
-    constexpr uint32_t kOutZeroLen = mode_out_zero_len<IsBass>();
-    constexpr uint32_t kClarityScale = 1u;  // Covers ~35Hz-7.73kHz across 32 Bark bands @ N=4096
-    constexpr float kClaritySmooth = (H <= 128u) ? 0.14f : 0.26f;
+    constexpr uint32_t kHalfN = kMaxHalfN;
+    constexpr uint32_t kOutZeroLen = band_out_zero_len<IsLf, IsBass>();
+    constexpr uint32_t kClarityScale = IsLf ? 2u : 1u;
+    constexpr float kClaritySmooth = 0.14f;
 
-    const uint32_t cur = hist_idx;
-    const float *spec_re = spec_buf_re[cur];
-    const float *spec_im = spec_buf_im[cur];
-    const float *mag = mag_buf[cur];
+    auto &b = band_state<IsLf>();
+    const uint32_t cur = b.hist_idx;
+    const float *spec_re = b.spec_buf_re[cur];
+    const float *spec_im = b.spec_buf_im[cur];
+    const float *mag = b.mag_buf[cur];
     const float alpha = kDropAlpha[drop_step < DROP_COUNT ? drop_step : DROP_M3];
     const float clarity = clarity_pct * 0.01f;
-    const float max_mag = stage_max_mag;
-    const float attack = stage_attack;
-    const bool in_transient = stage_in_transient;
-    const uint32_t k_lim = stage_klim;
+    const float max_mag = b.stage_max_mag;
+    const float attack = b.stage_attack;
+    const bool in_transient = b.stage_in_transient;
+    const uint32_t k_lim = b.stage_klim;
 
-    // 4b. Clear active half-spectrum & scatter rotated bins via contiguous 129x8 Sinc LUT
     constexpr uint32_t kMid = kHalfN >> 1u;
-    constexpr uint32_t kClearLen = (kOutZeroLen <= kMid) ? (kHalfN - kOutZeroLen + 1u) : kHalfN;
+    constexpr uint32_t kClearLen = (kOutZeroLen <= kMid) ? (kHalfN - kOutZeroLen + 1u) : kOutZeroLen;
     for (uint32_t k = 0u; k < kClearLen; ++k) {
         out_re[k] = 0.0f;
         out_im[k] = 0.0f;
     }
 
-    if (stage_n_peaks > 0u && max_mag > 1e-4f) {
+    if (b.stage_n_peaks > 0u && max_mag > 1e-4f) {
         const float rel_skip = max_mag * 2e-5f;
         const float bin_skip = (rel_skip > 5e-4f) ? rel_skip : 5e-4f;
-        for (uint32_t pi = 0u; pi < stage_n_peaks; ++pi) {
-            const uint32_t roi_s = stage_roi_s[pi];
-            const uint32_t roi_e = stage_roi_e[pi];
-            const float rot_re = stage_rot_re[pi];
-            const float rot_im = stage_rot_im[pi];
+        const bool apply_skirt0 = IsLf && (b.stage_k0_exact > 0.0f);
+        const float skirt_lo = b.stage_k0_exact - 9.0f;
+        const float skirt_hi = b.stage_k0_exact - 3.0f;
+        for (uint32_t pi = 0u; pi < b.stage_n_peaks; ++pi) {
+            const uint32_t roi_s = b.stage_roi_s[pi];
+            const uint32_t roi_e = b.stage_roi_e[pi];
+            const float rot_re = b.stage_rot_re[pi];
+            const float rot_im = b.stage_rot_im[pi];
             for (uint32_t k = roi_s; k < roi_e; ++k) {
+                if constexpr (IsLf) {
+                    if (k >= kXoLfEnd) continue;
+                } else {
+                    if (k < kXoHfStart) continue;
+                }
                 if (mag[k] < bin_skip) continue;
-                const float xkr = spec_re[k];
-                const float xki = spec_im[k];
+                float xkr = spec_re[k];
+                float xki = spec_im[k];
+                if constexpr (IsLf) {
+                    if (pi == 0u && apply_skirt0) {
+                        const float fk = static_cast<float>(k);
+                        if (fk <= skirt_lo) continue;
+                        if (fk < skirt_hi) {
+                            const float u = (fk - skirt_lo) * (1.0f / 6.0f);
+                            const float w_sk = u * u * (3.0f - 2.0f * u);
+                            xkr *= w_sk;
+                            xki *= w_sk;
+                        }
+                    }
+                }
                 const float yr = xkr * rot_re - xki * rot_im;
                 const float yi = xkr * rot_im + xki * rot_re;
 
-                const SincBin sb = lut_bin[k];
+                const SincBin sb = b.lut_bin[k];
                 const int32_t m0 = sb.m0;
                 const float *w = kernel_lut[sb.kidx];
                 if (m0 >= 5) {
@@ -1041,21 +1038,28 @@ void DropDsp::run_stage2_scatter()
         }
     }
 
-    // 5. Continuous 32-band Smooth Formant Envelope (CLARITY)
+    // 5. Continuous 32-band Smooth Formant Envelope (CLARITY), crossover-safe per band
     if (clarity > 0.01f && max_mag > 1e-4f) {
         float env_in[kFormantBands];
         float env_out[kFormantBands];
-        for (uint32_t b = 0u; b < kFormantBands; ++b) {
-            const uint32_t b0 = static_cast<uint32_t>(kClarityEdges[b]) * kClarityScale;
-            const uint32_t b1 = static_cast<uint32_t>(kClarityEdges[b + 1u]) * kClarityScale;
+        for (uint32_t bd = 0u; bd < kFormantBands; ++bd) {
+            const uint32_t b0 = static_cast<uint32_t>(kClarityEdges[bd]) * kClarityScale;
+            const uint32_t b1 = static_cast<uint32_t>(kClarityEdges[bd + 1u]) * kClarityScale;
             float isum = 0.0f, osum = 0.0f;
+            uint32_t cnt = 0u;
             for (uint32_t k = b0; k < b1; ++k) {
+                if constexpr (IsLf) {
+                    if (k >= kXoLfEnd) continue;
+                } else {
+                    if (k < kXoHfStart) continue;
+                }
                 isum += mag[k];
                 osum += fast_hypot_l1(out_re[k], out_im[k]);
+                ++cnt;
             }
-            const float inv_len = (b1 > b0) ? (1.0f / static_cast<float>(b1 - b0)) : 1.0f;
-            env_in[b] = isum * inv_len;
-            env_out[b] = osum * inv_len;
+            const float inv_len = (cnt > 0u) ? (1.0f / static_cast<float>(cnt)) : 1.0f;
+            env_in[bd] = isum * inv_len;
+            env_out[bd] = osum * inv_len;
         }
         smooth_band_env(env_in, kFormantBands);
         smooth_band_env(env_out, kFormantBands);
@@ -1063,58 +1067,73 @@ void DropDsp::run_stage2_scatter()
         const float shift_depth = clampf((1.0f - alpha) * 2.0f, 0.0f, 1.0f);
         const float noise_gate = max_mag * 0.012f + 1e-4f;
         const float gamma_base = clarity * 0.85f;
-        for (uint32_t b = 0u; b < kFormantBands; ++b) {
+        for (uint32_t bd = 0u; bd < kFormantBands; ++bd) {
             float band_weight = 1.0f;
-            if (b < 6u) band_weight = 0.35f + 0.11f * static_cast<float>(b);
+            if (bd < 6u) band_weight = 0.35f + 0.11f * static_cast<float>(bd);
 
             float g = 1.0f;
-            if (env_in[b] > noise_gate && env_out[b] > noise_gate) {
-                float ratio = (env_in[b] + noise_gate) / (env_out[b] + noise_gate);
+            bool allow_clarity = true;
+            if constexpr (IsLf) {
+                allow_clarity = (static_cast<uint32_t>(kClarityEdges[bd + 1u]) * kClarityScale <= kXoLfEnd);
+            } else {
+                allow_clarity = (static_cast<uint32_t>(kClarityEdges[bd]) * kClarityScale >= kXoHfStart);
+            }
+            if (allow_clarity && env_in[bd] > noise_gate && env_out[bd] > noise_gate) {
+                float ratio = (env_in[bd] + noise_gate) / (env_out[bd] + noise_gate);
                 ratio = clampf(ratio, 0.45f, 2.25f);
                 g = 1.0f + (gamma_base * band_weight) * (ratio - 1.0f);
             }
-            if (b >= 12u && b <= 24u) {
-                g *= (1.0f + clarity * shift_depth * 0.24f);
+            if (bd >= 12u && bd <= 24u) {
+                if constexpr (!IsLf) {
+                    g *= (1.0f + clarity * shift_depth * 0.24f);
+                }
             }
             g = clampf(g, 0.45f, 2.30f);
-            clarity_gain_sm[b] += (g - clarity_gain_sm[b]) * kClaritySmooth;
+            b.clarity_gain_sm[bd] += (g - b.clarity_gain_sm[bd]) * kClaritySmooth;
         }
 
         constexpr uint32_t c_first = static_cast<uint32_t>(kClarityCenters[0]) * kClarityScale;
-        for (uint32_t k = 2u; k < c_first; ++k) {
-            out_re[k] *= clarity_gain_sm[0];
-            out_im[k] *= clarity_gain_sm[0];
+        const uint32_t low_lim = (kOutZeroLen < c_first) ? kOutZeroLen : c_first;
+        for (uint32_t k = 2u; k < low_lim; ++k) {
+            out_re[k] *= b.clarity_gain_sm[0];
+            out_im[k] *= b.clarity_gain_sm[0];
         }
-        for (uint32_t b = 0u; b + 1u < kFormantBands; ++b) {
-            const uint32_t c0 = static_cast<uint32_t>(kClarityCenters[b]) * kClarityScale;
-            const uint32_t c1 = static_cast<uint32_t>(kClarityCenters[b + 1u]) * kClarityScale;
-            const float g0 = clarity_gain_sm[b];
-            const float g1 = clarity_gain_sm[b + 1u];
+        for (uint32_t bd = 0u; bd + 1u < kFormantBands; ++bd) {
+            const uint32_t c0 = static_cast<uint32_t>(kClarityCenters[bd]) * kClarityScale;
+            const uint32_t c1 = static_cast<uint32_t>(kClarityCenters[bd + 1u]) * kClarityScale;
+            if (c0 >= kOutZeroLen) break;
+            const float g0 = b.clarity_gain_sm[bd];
+            const float g1 = b.clarity_gain_sm[bd + 1u];
             if (c1 > c0) {
                 const float dg = (g1 - g0) / static_cast<float>(c1 - c0);
                 float gk = g0;
-                for (uint32_t k = c0; k < c1; ++k) {
+                const uint32_t kend = (c1 < kOutZeroLen) ? c1 : kOutZeroLen;
+                for (uint32_t k = c0; k < kend; ++k) {
                     out_re[k] *= gk;
                     out_im[k] *= gk;
                     gk += dg;
                 }
             }
         }
-        const float g_hi = clarity_gain_sm[kFormantBands - 1u];
         constexpr uint32_t c_last = static_cast<uint32_t>(kClarityCenters[kFormantBands - 1u]) * kClarityScale;
-        for (uint32_t k = c_last; k < kOutZeroLen; ++k) {
-            out_re[k] *= g_hi;
-            out_im[k] *= g_hi;
+        if constexpr (kOutZeroLen > c_last) {
+            const float g_hi = b.clarity_gain_sm[kFormantBands - 1u];
+            for (uint32_t k = c_last; k < kOutZeroLen; ++k) {
+                out_re[k] *= g_hi;
+                out_im[k] *= g_hi;
+            }
         }
     }
 
-    // 6. Unpitched attack transient HF preservation (>= ~3 kHz)
-    if (in_transient && attack > 0.01f) {
-        const float hf_blend = attack * 0.14f;
-        constexpr uint32_t kTransBinStart = 128u * kScale;
-        for (uint32_t k = kTransBinStart; k < k_lim; ++k) {
-            out_re[k] += spec_re[k] * hf_blend;
-            out_im[k] += spec_im[k] * hf_blend;
+    // 6. Unpitched attack transient HF preservation (>= ~3 kHz in HF band)
+    if constexpr (!IsLf) {
+        if (in_transient && attack > 0.01f) {
+            const float hf_blend = attack * 0.14f;
+            constexpr uint32_t kTransBinStart = 128u;
+            for (uint32_t k = kTransBinStart; k < k_lim; ++k) {
+                out_re[k] += spec_re[k] * hf_blend;
+                out_im[k] += spec_im[k] * hf_blend;
+            }
         }
     }
 
@@ -1123,20 +1142,22 @@ void DropDsp::run_stage2_scatter()
 #endif
 }
 
-template <bool IsBass, uint32_t N, uint32_t M>
-void DropDsp::run_stage3_ifft_ola()
+template <bool IsLf, bool IsBass>
+ITG_HOT_OPT void DropDsp::run_stage3_ifft_ola()
 {
-    constexpr uint32_t kHalfN = N / 2u;
+    constexpr uint32_t kHalfN = kMaxHalfN;
+    constexpr uint32_t M = IsLf ? kLfM : kHfM;
+    constexpr uint32_t kOlaCap = IsLf ? kLfOlaCap : kHfOlaCap;
     constexpr uint32_t kWaTail = M / 2u;
-    constexpr uint32_t mask = N - 1u;
-    constexpr uint32_t kTwidScale = kTwidN / N;
-    constexpr uint32_t kOutZeroLen = mode_out_zero_len<IsBass>();
-    const float *ws = mode_ws<IsBass>();
-    const uint16_t *bitrev = bitrev_4096;
+    constexpr uint32_t kOutZeroLen = band_out_zero_len<IsLf, IsBass>();
 
-    // 7. Inverse Real FFT & Synchronous Short-Window OLA (M=512 @ 48 kHz)
+    auto &b = band_state<IsLf>();
+    const float *ws = mode_ws<IsLf, IsBass>();
+    const SwapPair *swaps = bitrev_swaps;
+    const uint32_t n_swaps = num_bitrev_swaps;
+
     {
-        constexpr uint32_t mid = kHalfN >> 1u;
+        constexpr uint32_t mid = kHalfN >> 1u;  // 512
         const float y0 = out_re[0];
         out_re[0] = 0.5f * y0;
         out_im[0] = 0.5f * y0;
@@ -1151,9 +1172,8 @@ void DropDsp::run_stage3_ifft_ola()
                 const float er = 0.5f * ykr;
                 const float ei = 0.5f * yki;
 
-                const uint32_t tw_idx = k * kTwidScale;
-                const float wc = twid_cos[tw_idx];
-                const float ws_ = twid_sin_at(twid_cos, tw_idx);
+                const float wc = twid_cos[k];
+                const float ws_ = twid_sin_at(twid_cos, k);
                 const float or_ = wc * er - ws_ * ei;
                 const float oi  = wc * ei + ws_ * er;
 
@@ -1162,76 +1182,69 @@ void DropDsp::run_stage3_ifft_ola()
                 out_re[nk] = er + oi;
                 out_im[nk] = -ei + or_;
             }
-        } else {
-            for (uint32_t k = 1u; k < mid; ++k) {
-                const uint32_t nk = kHalfN - k;
-                const float ykr = out_re[k],  yki = out_im[k];
-                const float ynr = out_re[nk], yni = -out_im[nk];
-                const float er = 0.5f * (ykr + ynr);
-                const float ei = 0.5f * (yki + yni);
-                const float dr = 0.5f * (ykr - ynr);
-                const float di = 0.5f * (yki - yni);
-
-                const uint32_t tw_idx = k * kTwidScale;
-                const float wc = twid_cos[tw_idx];
-                const float ws_ = twid_sin_at(twid_cos, tw_idx);
-                const float or_ = wc * dr - ws_ * di;
-                const float oi  = wc * di + ws_ * dr;
-
-                out_re[k]  = er - oi;
-                out_im[k]  = ei + or_;
-                out_re[nk] = er + oi;
-                out_im[nk] = -ei + or_;
-            }
         }
 
-        // Exact involution bit-reversal in place (Palindromic Radix-(4,4,2,2,2,4,4))
-        for (uint32_t i = 0u; i < kHalfN; ++i) {
-            const uint32_t j = static_cast<uint32_t>(bitrev[i]);
-            if (i < j) {
-                const float tr = out_re[i]; out_re[i] = out_re[j]; out_re[j] = tr;
-                const float ti = out_im[i]; out_im[i] = out_im[j]; out_im[j] = ti;
-            }
+        for (uint32_t s = 0u; s < n_swaps; ++s) {
+            const uint32_t i = swaps[s].a;
+            const uint32_t j = swaps[s].b;
+            const float tr = out_re[i]; out_re[i] = out_re[j]; out_re[j] = tr;
+            const float ti = out_im[i]; out_im[i] = out_im[j]; out_im[j] = ti;
         }
 
-        fft_complex<kHalfN>(out_re, out_im, true);
+        fft_complex_1024<true>(out_re, out_im);
     }
 
-    constexpr uint32_t ola_mask = kMaxOlaCap - 1u;
-    for (uint32_t m = 0u; m < M; ++m) {
-        const uint32_t t = (m + N + kWaTail - M) & mask;
-        const float samp = (t & 1u) ? out_im[t >> 1u] : out_re[t >> 1u];
-        const uint32_t dst = (ola_rd + m) & ola_mask;
-        ola_ring[dst] += samp * ws[m];
+    constexpr uint32_t ola_mask = kOlaCap - 1u;
+    constexpr uint32_t kOlaHead = M - kWaTail;
+    constexpr uint32_t kHalfTailBase = kHalfN - (kWaTail >> 1u);
+    for (uint32_t p = 0u; p < (kWaTail >> 1u); ++p) {
+        const uint32_t m = p << 1u;
+        const uint32_t idx = kHalfTailBase + p;
+        const uint32_t dst0 = (b.ola_rd + m) & ola_mask;
+        const uint32_t dst1 = (dst0 + 1u) & ola_mask;
+        b.ola_ring[dst0] += out_re[idx] * ws[m];
+        b.ola_ring[dst1] += out_im[idx] * ws[m + 1u];
+    }
+    for (uint32_t p = 0u; p < (kOlaHead >> 1u); ++p) {
+        const uint32_t m = kWaTail + (p << 1u);
+        const uint32_t dst0 = (b.ola_rd + m) & ola_mask;
+        const uint32_t dst1 = (dst0 + 1u) & ola_mask;
+        b.ola_ring[dst0] += out_re[p] * ws[m];
+        b.ola_ring[dst1] += out_im[p] * ws[m + 1u];
     }
 }
 
-template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>
+template <bool IsLf, bool IsBass>
+void DropDsp::run_main_stage0()
+{
+    run_stage0_fft<IsLf>();
+    run_stage1_peaks<IsLf, IsBass>();
+}
+
+template <bool IsLf, bool IsBass>
 void DropDsp::run_main_stage1()
 {
-    run_stage2_scatter<IsBass, N, H>();
-    run_stage3_ifft_ola<IsBass, N, M>();
+    run_stage2_scatter<IsLf, IsBass>();
+    run_stage3_ifft_ola<IsLf, IsBass>();
 }
 
-template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>
+template <bool IsBass>
 void DropDsp::process_mode(const float *in, float *out, uint32_t frames)
 {
-    constexpr uint32_t in_mask = N - 1u;
-    constexpr uint32_t ola_mask = kMaxOlaCap - 1u;
+    constexpr uint32_t in_mask = kMaxN - 1u;
+    constexpr uint32_t lf_ola_mask = kLfOlaCap - 1u;
+    constexpr uint32_t hf_ola_mask = kHfOlaCap - 1u;
     constexpr uint32_t dry_mask = kMaxDryCap - 1u;
 
     const uint32_t dry_comp_delay = total_latency_48k;
     const bool mix_dry = (drop_step == DROP_OD);
 
-    const float hb0 = IsBass ? hpf_b_b0 : hpf_g_b0;
-    const float hb1 = IsBass ? hpf_b_b1 : hpf_g_b1;
-    const float hb2 = IsBass ? hpf_b_b2 : hpf_g_b2;
-    const float ha1 = IsBass ? hpf_b_a1 : hpf_g_a1;
-    const float ha2 = IsBass ? hpf_b_a2 : hpf_g_a2;
+    const float *hhf = IsBass ? hpf_hf_b : hpf_hf_g;
+    const float *hlf = IsBass ? hpf_lf_b : hpf_lf_g;
 
     for (uint32_t i = 0u; i < frames; ++i) {
         float x = in[i];
-        if (!(x == x) || resona_fabsf(x) > 1e6f) x = 0.0f;
+        if (!(x == x) || absf(x) > 1e6f) x = 0.0f;
 
         dry_ring[dry_wr] = x;
         const float x_delayed = dry_ring[(dry_wr + kMaxDryCap - dry_comp_delay) & dry_mask];
@@ -1246,66 +1259,91 @@ void DropDsp::process_mode(const float *in, float *out, uint32_t frames)
             if (bypass_fade < bp_tgt) bypass_fade = bp_tgt;
         }
 
-        // 1. 48 kHz Butterworth HPF (45 Hz Guitar / 22 Hz Bass)
-        const float y_hp = hb0 * x + hpf_z1;
-        const float z1n = hb1 * x - ha1 * y_hp + hpf_z2;
-        const float z2n = hb2 * x - ha2 * y_hp;
-        hpf_z1 = (resona_fabsf(z1n) < 1e-20f) ? 0.0f : z1n;
-        hpf_z2 = (resona_fabsf(z2n) < 1e-20f) ? 0.0f : z2n;
+        // 1. LF Band (< 375 Hz): 2x Halfband downsample -> 24 kHz HPF & N=2048 PV -> Halfband upsample
+        hb_down_ring[hb_down_wr & 31u] = x;
+        ++hb_down_wr;
 
-        // 2. Main 48 kHz STFT ring & pipelined execution
-        in_ring[in_wr] = y_hp;
-        in_wr = (in_wr + 1u) & in_mask;
-        ++hop_cnt;
-
-        if constexpr (H == 128u) {
-            // 2-stage pipeline (H=128: 64, 128 -> 575 samples / 11.98ms latency)
-            if (hop_cnt == 64u) {
-                run_main_stage0<IsBass, N, H, M>();
-            } else if (hop_cnt >= H) {
-                hop_cnt = 0u;
-                run_main_stage1<IsBass, N, H, M>();
-            }
-        } else if constexpr (H == 192u) {
-            if (hop_cnt == 64u) {
-                run_stage0_fft<IsBass, N, M>();
-            } else if (hop_cnt == 128u) {
-                run_stage1_peaks<IsBass, N, H>();
-                run_stage2_scatter<IsBass, N, H>();
-            } else if (hop_cnt >= H) {
-                hop_cnt = 0u;
-                run_stage3_ifft_ola<IsBass, N, M>();
-            }
+        float lf_out;
+        if (hb_phase == 0u) {
+            lf_out = lf_odd_hold;
+            hb_phase = 1u;
         } else {
-            if (hop_cnt == 64u) {
-                run_stage0_fft<IsBass, N, M>();
-            } else if (hop_cnt == 128u) {
-                run_stage1_peaks<IsBass, N, H>();
-            } else if (hop_cnt == 192u) {
-                run_stage2_scatter<IsBass, N, H>();
-            } else if (hop_cnt >= H) {
-                hop_cnt = 0u;
-                run_stage3_ifft_ola<IsBass, N, M>();
+            hb_phase = 0u;
+            const uint32_t c = hb_down_wr - 12u;
+            float x24 = 0.5f * hb_down_ring[c & 31u];
+            for (uint32_t k = 0u; k < 6u; ++k) {
+                const uint32_t d = (k << 1u) + 1u;
+                x24 += hb_h[k] * (hb_down_ring[(c - d) & 31u] + hb_down_ring[(c + d) & 31u]);
             }
+
+            const float y_hp_lf = hlf[0] * x24 + hpf_lf_z1;
+            const float z1_lf = hlf[1] * x24 - hlf[3] * y_hp_lf + hpf_lf_z2;
+            const float z2_lf = hlf[2] * x24 - hlf[4] * y_hp_lf;
+            hpf_lf_z1 = (absf(z1_lf) < 1e-20f) ? 0.0f : z1_lf;
+            hpf_lf_z2 = (absf(z2_lf) < 1e-20f) ? 0.0f : z2_lf;
+
+            lf.in_ring[lf.in_wr] = y_hp_lf;
+            lf.in_wr = (lf.in_wr + 1u) & in_mask;
+            ++lf.hop_cnt;
+            if (lf.hop_cnt == (kLfH >> 1u)) {
+                run_main_stage0<true, IsBass>();
+            } else if (lf.hop_cnt >= kLfH) {
+                lf.hop_cnt = 0u;
+                run_main_stage1<true, IsBass>();
+            }
+            const float y24 = lf.ola_ring[lf.ola_rd];
+            lf.ola_ring[lf.ola_rd] = 0.0f;
+            lf.ola_rd = (lf.ola_rd + 1u) & lf_ola_mask;
+
+            hb_up_ring[hb_up_wr & 31u] = y24;
+            ++hb_up_wr;
+            const uint32_t cu = hb_up_wr - 1u;
+            float acc = 0.0f;
+            for (uint32_t k = 0u; k < 6u; ++k) {
+                acc += 2.0f * hb_h[k] * (hb_up_ring[(cu - 5u + k) & 31u] + hb_up_ring[(cu - 6u - k) & 31u]);
+            }
+            lf_out = hb_up_ring[(cu - 6u) & 31u];
+            lf_odd_hold = acc;
         }
 
-        const float wet_48k = ola_ring[ola_rd];
-        ola_ring[ola_rd] = 0.0f;
-        ola_rd = (ola_rd + 1u) & ola_mask;
+        // 2. HF Band (>= 375 Hz): 48 kHz HPF & N=2048 PV + 22-sample alignment delay
+        const float y_hp_hf = hhf[0] * x + hpf_hf_z1;
+        const float z1_hf = hhf[1] * x - hhf[3] * y_hp_hf + hpf_hf_z2;
+        const float z2_hf = hhf[2] * x - hhf[4] * y_hp_hf;
+        hpf_hf_z1 = (absf(z1_hf) < 1e-20f) ? 0.0f : z1_hf;
+        hpf_hf_z2 = (absf(z2_hf) < 1e-20f) ? 0.0f : z2_hf;
 
+        hf.in_ring[hf.in_wr] = y_hp_hf;
+        hf.in_wr = (hf.in_wr + 1u) & in_mask;
+        ++hf.hop_cnt;
+        if (hf.hop_cnt == (kHfH >> 1u)) {
+            run_main_stage0<false, IsBass>();
+        } else if (hf.hop_cnt >= kHfH) {
+            hf.hop_cnt = 0u;
+            run_main_stage1<false, IsBass>();
+        }
+        const float wet_hf = hf.ola_ring[hf.ola_rd];
+        hf.ola_ring[hf.ola_rd] = 0.0f;
+        hf.ola_rd = (hf.ola_rd + 1u) & hf_ola_mask;
+
+        hf_del_ring[hf_del_wr & 31u] = wet_hf;
+        const float hf_out = hf_del_ring[(hf_del_wr - kHbDelay48k) & 31u];
+        ++hf_del_wr;
+
+        // 3. Band sum, optional O+D dry blend, and clickless bypass crossfade
+        const float wet_48k = lf_out + hf_out;
         const float active_out = mix_dry ? (0.58f * x_delayed + 0.68f * wet_48k) : wet_48k;
         float y = x * (1.0f - bypass_fade) + active_out * bypass_fade;
-        if (!(y == y) || resona_fabsf(y) > 4.0f) y = 0.0f;
+        if (!(y == y) || absf(y) > 4.0f) y = 0.0f;
         out[i] = y;
     }
 }
 
 void DropDsp::process(const float *in, float *out, uint32_t frames)
 {
-    // Single block-entry dispatch: zero per-sample mode branches inside audio loop
     if (inst_mode == MODE_BASS) {
-        process_mode<true, 4096u, 128u, 512u>(in, out, frames);
+        process_mode<true>(in, out, frames);
     } else {
-        process_mode<false, 4096u, 128u, 512u>(in, out, frames);
+        process_mode<false>(in, out, frames);
     }
 }

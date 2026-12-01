@@ -1,9 +1,9 @@
 {
   "name": "ITG DROP DSP",
   "id": "org.itg.drop-dsp",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "api": 1,
-  "description": "C++17 templated 48kHz N=4096 polyphonic drop-tuning DSP engine with Guitar (Tukey-Hann r=3072, 9.00kHz BW, 45Hz HPF) & Bass (Hann r=3840, 7.97kHz BW, 22Hz HPF) modes (575 samp / 11.98ms nominal DSP latency).",
+  "description": "C++17 hybrid dual-band 48kHz polyphonic drop-tuning DSP engine: 24kHz N=2048 LF (<375Hz, 11.72Hz/bin) + 48kHz N=2048 Hann HF (>=375Hz) eliminating transient smear with Guitar (12.00kHz, 45Hz HPF) & Bass (7.97kHz, 22Hz HPF) modes (597 samp / 12.44ms DSP latency).",
   "sources": [
     "src/DropDsp.cpp",
     "src/dsp.cpp",

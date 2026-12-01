@@ -13,10 +13,14 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.hpp: v0.7.1 C++17 Templated 48kHz Native Polyphonic Drop Shifter.
-//   - Guitar Mode : N=4096, H=128, M=512 (4.0x COLA, 11.72Hz/bin <=9.00kHz, Tukey-Hann r=3072, 45Hz HPF, 575 samp / 11.98ms)
-//   - Bass Mode   : N=4096, H=128, M=512 (4.0x COLA, 11.72Hz/bin <=7.97kHz, Hann r=3840, 22Hz HPF, 575 samp / 11.98ms)
-//   - Shared static workspace (no dynamic allocation), 129x8 Blackman-Sinc LUT, 32-band Bark formant.
+// DropDsp.hpp: v0.7.1 C++17 Templated 48kHz Hybrid Dual-Band Polyphonic Drop Shifter.
+//   Architecture (both Guitar and Bass modes share N=2048 FFT kernel):
+//   - LF Band (< 375 Hz, 24 kHz via 23-tap Halfband): N=2048, H=64, M=256 (4.0x COLA, 11.72 Hz/bin)
+//     Guitar: Tukey-Hann r=1536, 45 Hz HPF; Bass: Hann r=1920, 22 Hz HPF.
+//   - HF Band (>= 375 Hz, 48 kHz native): N=2048, H=128, M=512 (4.0x COLA, 23.44 Hz/bin, Hann r=1792)
+//     Guitar: <= 12.00 kHz, 45 Hz HPF; Bass: <= 7.97 kHz, 22 Hz HPF.
+//   - Total latency: 597 samples (12.44 ms @ 48 kHz).
+//   - Static memory layout (no dynamic allocation), 129x8 Blackman-Sinc LUT, 32-band Bark formant.
 #ifndef DROP_DSP_HPP
 #define DROP_DSP_HPP
 
@@ -29,13 +33,24 @@
 
 class DropDsp {
 public:
-    static constexpr uint32_t kMaxN = 4096u;
-    static constexpr uint32_t kMaxHalfN = kMaxN / 2u;   // 2048
-    static constexpr uint32_t kMaxM = 512u;
-    static constexpr uint32_t kMaxOlaCap = 1024u;
+    static constexpr uint32_t kMaxN = 2048u;
+    static constexpr uint32_t kMaxHalfN = kMaxN / 2u;   // 1024
+    static constexpr uint32_t kHfM = 512u;
+    static constexpr uint32_t kHfH = 128u;
+    static constexpr uint32_t kHfOlaCap = 1024u;
+    static constexpr uint32_t kHfSpecMax = 512u;        // 12.00 kHz @ N=2048, 48 kHz
+    static constexpr uint32_t kHfBufCap = 516u;         // >= kHfSpecMax + 4
+
+    static constexpr uint32_t kLfM = 256u;
+    static constexpr uint32_t kLfH = 64u;
+    static constexpr uint32_t kLfOlaCap = 512u;
+    static constexpr uint32_t kLfSpecMax = 40u;         // ~469 Hz @ N=2048, 24 kHz
+    static constexpr uint32_t kLfBufCap = 48u;          // >= kLfSpecMax + 8
+
+    static constexpr uint32_t kXoLfEnd = 32u;           // 32 * 11.71875 Hz = 375.0 Hz
+    static constexpr uint32_t kXoHfStart = 16u;         // 16 * 23.43750 Hz = 375.0 Hz
+    static constexpr uint32_t kHbDelay48k = 22u;        // Aligned LF(574+23=597) vs HF(575+22=597)
     static constexpr uint32_t kMaxDryCap = 1024u;
-    static constexpr uint32_t kMaxSpecMax = 768u;       // 9.00 kHz @ N=4096, 48 kHz
-    static constexpr uint32_t kMaxOutZeroLen = 776u;    // > max reachable m0+4 for alpha <= 0.9439
     static constexpr uint32_t kMaxPeaks = 128u;
     static constexpr uint32_t kFormantBands = 32u;      // 32 Bark-scaled perceptual bands
     static constexpr uint32_t kKernelLutN = 128u;       // 129 x 8 contiguous Blackman-Sinc LUT (4.1 KB)
@@ -49,48 +64,112 @@ public:
     uint32_t current_mode() const { return inst_mode; }
 
 private:
+    struct SincBin {
+        int16_t m0;
+        uint16_t kidx;
+    };
+
+    struct SwapPair {
+        uint16_t a;
+        uint16_t b;
+    };
+
+    template <uint32_t OlaCap, uint32_t BufCap>
+    struct BandState {
+        float in_ring[kMaxN];
+        uint32_t in_wr;
+        float ola_ring[OlaCap];
+        uint32_t ola_rd;
+        uint32_t hop_cnt;
+
+        SincBin lut_bin[BufCap];
+        float spec_buf_re[2][BufCap];
+        float spec_buf_im[2][BufCap];
+        float mag_buf[2][BufCap];
+        float synth_angle[BufCap];
+        uint8_t hist_idx;
+        uint8_t mode_warmup;
+
+        float clarity_gain_sm[kFormantBands];
+        float prev_hf_flux;
+        float prev_total_mag;
+        uint32_t transient_hold;
+        uint32_t onset_cooldown;
+
+        float stage_max_mag;
+        float stage_attack;
+        bool stage_in_transient;
+        uint32_t stage_klim;
+        uint32_t stage_n_peaks;
+        float stage_k0_exact;
+        uint16_t stage_roi_s[kMaxPeaks];
+        uint16_t stage_roi_e[kMaxPeaks];
+        float stage_rot_re[kMaxPeaks];
+        float stage_rot_im[kMaxPeaks];
+    };
+
+    using LfBand = BandState<kLfOlaCap, kLfBufCap>;
+    using HfBand = BandState<kHfOlaCap, kHfBufCap>;
+
+    template <bool IsLf>
+    auto &band_state() {
+        if constexpr (IsLf) return lf;
+        else return hf;
+    }
+
+    template <bool IsLf>
+    const float *active_wa() const {
+        if constexpr (IsLf) return (inst_mode == MODE_BASS) ? wa_lf_bass : wa_lf_guitar;
+        else return wa_hf;
+    }
+
+    template <bool IsLf, bool IsBass>
+    const float *mode_ws() const {
+        if constexpr (IsLf) {
+            if constexpr (IsBass) return ws_lf_bass;
+            else return ws_lf_guitar;
+        } else {
+            if constexpr (IsBass) return ws_hf_bass;
+            else return ws_hf_guitar;
+        }
+    }
+
     void init_tables();
     void reset_for_mode_switch();
     void rebuild_step_lut();
 
-    template <bool IsBass, uint32_t N>
-    void rebuild_step_lut_mode();
+    template <bool IsLf, bool IsBass>
+    void rebuild_step_lut_band();
 
-    template <uint32_t HalfN>
-    void fft_complex(float *re, float *im, bool inverse) const;
+    template <bool IsLf>
+    void reset_band_full();
 
-    template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>
+    template <bool IsLf>
+    void reset_band_fast();
+
+    template <bool Inverse>
+    void fft_complex_1024(float *re, float *im) const;
+
+    template <bool IsLf, bool IsBass>
     void run_main_stage0();
 
-    template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>
+    template <bool IsLf, bool IsBass>
     void run_main_stage1();
 
-    template <bool IsBass, uint32_t N, uint32_t M>
+    template <bool IsLf>
     void run_stage0_fft();
 
-    template <bool IsBass, uint32_t N, uint32_t H>
+    template <bool IsLf, bool IsBass>
     void run_stage1_peaks();
 
-    template <bool IsBass, uint32_t N, uint32_t H>
+    template <bool IsLf, bool IsBass>
     void run_stage2_scatter();
 
-    template <bool IsBass, uint32_t N, uint32_t M>
+    template <bool IsLf, bool IsBass>
     void run_stage3_ifft_ola();
 
-    template <bool IsBass, uint32_t N, uint32_t H, uint32_t M>
+    template <bool IsBass>
     void process_mode(const float *in, float *out, uint32_t frames);
-
-    template <bool IsBass>
-    inline const float *mode_wa() const {
-        if constexpr (IsBass) return wa_bass;
-        else return wa_guitar;
-    }
-
-    template <bool IsBass>
-    inline const float *mode_ws() const {
-        if constexpr (IsBass) return ws_bass;
-        else return ws_guitar;
-    }
 
     float fs;
     uint32_t total_latency_48k;
@@ -108,59 +187,43 @@ private:
     float dry_ring[kMaxDryCap];
     uint32_t dry_wr;
 
-    // 48 kHz 2nd-order Butterworth HPF (Guitar: 45 Hz, Bass: 22 Hz)
-    float hpf_g_b0, hpf_g_b1, hpf_g_b2, hpf_g_a1, hpf_g_a2;
-    float hpf_b_b0, hpf_b_b1, hpf_b_b2, hpf_b_a1, hpf_b_a2;
-    float hpf_z1, hpf_z2;
+    // 2nd-order Butterworth HPFs (48 kHz for HF, 24 kHz for LF)
+    float hpf_hf_g[5], hpf_hf_b[5];     // [b0, b1, b2, a1, a2]
+    float hpf_lf_g[5], hpf_lf_b[5];
+    float hpf_hf_z1, hpf_hf_z2;
+    float hpf_lf_z1, hpf_lf_z2;
 
-    // Shared main 48 kHz STFT ring & OLA
-    float in_ring[kMaxN];
-    uint32_t in_wr;
-    float ola_ring[kMaxOlaCap];
-    uint32_t ola_rd;
-    uint32_t hop_cnt;
+    // 23-tap Blackman-Harris Halfband 2x down/upsampler & HF delay alignment
+    float hb_h[6];
+    float hb_down_ring[32];
+    uint32_t hb_down_wr;
+    float hb_up_ring[32];
+    uint32_t hb_up_wr;
+    uint32_t hb_phase;
+    float lf_odd_hold;
 
-    // Precomputed immutable tables (initialized once in init() -> zero CPU spike on mode switch)
-    // twid_sin[k] == twid_cos[(k - kMaxN/4) & (kMaxN-1)], saving 16 KB fast SRAM.
+    float hf_del_ring[32];
+    uint32_t hf_del_wr;
+
+    // Precomputed immutable tables (shared between LF and HF -> zero mode-switch spike)
     float twid_cos[kMaxN];
     float kernel_lut[kKernelLutN + 1u][8];
-    float wa_guitar[kMaxN];
-    float ws_guitar[kMaxM];
-    float wa_bass[kMaxN];
-    float ws_bass[kMaxM];
-    uint16_t bitrev_4096[kMaxHalfN];
+    float wa_lf_guitar[kMaxN];
+    float wa_lf_bass[kMaxN];
+    float wa_hf[kMaxN];
+    float ws_lf_guitar[kLfM];
+    float ws_lf_bass[kLfM];
+    float ws_hf_guitar[kHfM];
+    float ws_hf_bass[kHfM];
+    SwapPair bitrev_swaps[kMaxHalfN / 2u];
+    uint32_t num_bitrev_swaps;
 
-    struct SincBin {
-        int16_t m0;
-        uint16_t kidx;
-    };
-    SincBin lut_bin[kMaxSpecMax + 4u];
-
-    // Shared spectral history & work buffers (sized for max mode N=4096)
-    float spec_buf_re[2][kMaxOutZeroLen];
-    float spec_buf_im[2][kMaxOutZeroLen];
+    // Shared FFT work buffers (never used concurrently across LF/HF stage calls)
     float out_re[kMaxHalfN];
     float out_im[kMaxHalfN];
-    float mag_buf[2][kMaxSpecMax + 4u];
-    float synth_angle[kMaxSpecMax + 4u];
-    uint8_t hist_idx;
-    uint8_t mode_warmup;
 
-    // Formant & Transient state
-    float clarity_gain_sm[kFormantBands];
-    float prev_hf_flux;
-    float prev_total_mag;
-    uint32_t transient_hold;
-    uint32_t onset_cooldown;
-    float stage_max_mag;
-    float stage_attack;
-    bool stage_in_transient;
-    uint32_t stage_klim;
-    uint32_t stage_n_peaks;
-    uint16_t stage_roi_s[kMaxPeaks];
-    uint16_t stage_roi_e[kMaxPeaks];
-    float stage_rot_re[kMaxPeaks];
-    float stage_rot_im[kMaxPeaks];
+    LfBand lf;
+    HfBand hf;
 };
 
 #endif
