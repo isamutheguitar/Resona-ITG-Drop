@@ -25,7 +25,14 @@ enum Param : uint32_t {
     P_DROP_STEP = 1,
     P_CLARITY = 2,
     P_ATTACK = 3,
-    P_COUNT = 4,
+    P_MODE = 4,
+    P_COUNT = 5,
+};
+
+enum InstMode : uint32_t {
+    MODE_GUITAR = 0,
+    MODE_BASS = 1,
+    MODE_COUNT = 2,
 };
 
 enum DropStep : uint32_t {
@@ -45,6 +52,7 @@ static const char *const kBypassChoices[2] = {"ACTIVE", "BYPASS"};
 static const char *const kDropChoices[DROP_COUNT] = {
     "-1", "-2", "-3", "-4", "-5", "-6", "-7", "OCT", "O+D"
 };
+static const char *const kModeChoices[MODE_COUNT] = {"GUITAR", "BASS"};
 
 // Semitone drop amount for each of the 9 steps
 static constexpr int8_t kDropSemitones[DROP_COUNT] = {
@@ -70,6 +78,7 @@ const resona_param kParams[P_COUNT] = {
     {"DROP STEP", 0.0f,   8.0f,  2.0f, ""},
     {"CLARITY",   0.0f, 100.0f, 65.0f, "%"},
     {"ATTACK",    0.0f, 100.0f, 80.0f, "%"},
+    {"MODE",      0.0f,   1.0f,  0.0f, ""},
 };
 
 const resona_param_ext kParamExt[P_COUNT] = {
@@ -77,6 +86,7 @@ const resona_param_ext kParamExt[P_COUNT] = {
     {RESONA_PARAM_CHOICE | RESONA_PARAM_STEPPED, 1.0f, DROP_COUNT, kDropChoices},
     {RESONA_PARAM_STEPPED, 5.0f, 0u, nullptr},
     {RESONA_PARAM_STEPPED, 5.0f, 0u, nullptr},
+    {RESONA_PARAM_CHOICE | RESONA_PARAM_STEPPED, 1.0f, MODE_COUNT, kModeChoices},
 };
 
 #endif

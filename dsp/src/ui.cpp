@@ -95,31 +95,39 @@ void screen_draw(const Screen &s, const resona_ui *ui)
     resona_ui_ellipse_fill(ui, ui->width - 66, 12, 4, 4, bp ? COL_DIM : COL_CRIMSON);
     ui->text(ui->ctx, ui->width - 56, 8, 1u, bp ? COL_DIM : COL_WHITE, bp ? "BYPASS" : "ACTIVE");
 
-    // 4 clean tiles matching ITG DROP parameters
-    const int w = 72;
+    // 5 compact tiles matching ITG DROP DSP parameters (BYPASS, DROP, CLARITY, ATTACK, MODE)
+    const int w = 56;
     for (uint32_t i = 0; i < P_COUNT; ++i) {
-        const int x = 8 + static_cast<int>(i) * 78;
+        const int x = 8 + static_cast<int>(i) * 62;
         const bool sel = (static_cast<int>(i) == s.focus);
         ui->rect(ui->ctx, x, 34, w, 124, COL_PANEL);
         resona_ui_frame(ui, x, 34, w, 124, 1, sel ? COL_CRIMSON : COL_DIM);
 
-        ui->text(ui->ctx, x + 8, 42, 1u, sel ? COL_WHITE : COL_DIM, kParams[i].name);
+        const int title_w = (i == P_BYPASS) ? 36 : (i == P_DROP_STEP) ? 54 : (i == P_CLARITY) ? 42 : (i == P_ATTACK) ? 36 : 24;
+        ui->text(ui->ctx, x + (w - title_w) / 2, 42, 1u, sel ? COL_WHITE : COL_DIM, kParams[i].name);
 
-        const uint16_t accent = (i == P_DROP_STEP) ? COL_ORANGE : (i == P_CLARITY ? COL_CRIMSON : COL_WHITE);
+        const uint16_t mode_col = (s.values[P_MODE] >= 0.5f) ? COL_ORANGE : RESONA_RGB(0, 195, 235);
+        const uint16_t accent = (i == P_DROP_STEP) ? COL_ORANGE
+                                : (i == P_CLARITY) ? COL_CRIMSON
+                                : (i == P_MODE)    ? mode_col
+                                                   : COL_WHITE;
         const float norm = (s.values[i] - kParams[i].min) / (kParams[i].max - kParams[i].min);
         const uint32_t dots_show = static_cast<uint32_t>(norm * 13.0f + 0.5f);
-        resona_ui_dots(ui, x + 36, 92, 20, 20, -135, 270, 14u, 14u, 2u, COL_BG);
+        resona_ui_dots(ui, x + 28, 92, 18, 18, -135, 270, 14u, 14u, 2u, COL_BG);
         if (dots_show > 0u) {
-            resona_ui_dots(ui, x + 36, 92, 20, 20, -135, 270, 14u, dots_show, 3u, accent);
+            resona_ui_dots(ui, x + 28, 92, 18, 18, -135, 270, 14u, dots_show, 3u, accent);
         }
 
         if (i == P_BYPASS) {
-            ui->text(ui->ctx, x + 16, 134, 1u, COL_WHITE, kBypassChoices[bp ? 1 : 0]);
+            ui->text(ui->ctx, x + 10, 134, 1u, COL_WHITE, kBypassChoices[bp ? 1 : 0]);
         } else if (i == P_DROP_STEP) {
             int st = static_cast<int>(s.values[i] + 0.5f);
             if (st < 0) st = 0;
             if (st >= static_cast<int>(DROP_COUNT)) st = static_cast<int>(DROP_COUNT) - 1;
-            ui->text(ui->ctx, x + 22, 134, 1u, accent, kDropChoices[st]);
+            ui->text(ui->ctx, x + 18, 134, 1u, accent, kDropChoices[st]);
+        } else if (i == P_MODE) {
+            const int md = (s.values[i] >= 0.5f) ? 1 : 0;
+            ui->text(ui->ctx, x + (md ? 16 : 10), 134, 1u, accent, kModeChoices[md]);
         } else {
             char buf[8];
             const int iv = static_cast<int>(s.values[i] + 0.5f);
@@ -129,7 +137,7 @@ void screen_draw(const Screen &s, const resona_ui *ui)
             else { buf[pos++] = static_cast<char>('0' + iv); }
             buf[pos++] = '%';
             buf[pos] = '\0';
-            ui->text(ui->ctx, x + 24, 134, 1u, accent, buf);
+            ui->text(ui->ctx, x + 18, 134, 1u, accent, buf);
         }
     }
 }

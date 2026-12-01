@@ -18,6 +18,7 @@
 // Controls (Spec 3.3):
 //   SELECTOR turn : Switch drop step (-1 .. -7, OCT, O+D)
 //   SELECTOR press: Cycle adjustment focus (CLARITY -> ATTACK -> SW MODE)
+//   SELECTOR long : Toggle GUITAR / BASS mode (550 ms hold, click-safe release)
 //   ENC2 turn     : Adjust focused parameter value
 //   ENC2 press    : Active / Bypass per SW MODE (LATCH or MOMENT)
 // MIDI (Spec 3.4):
@@ -38,7 +39,9 @@ namespace {
 static constexpr uint32_t kStoreMagic = 0x44525031u;  // 'DRP1'
 static constexpr uint16_t kStoreVersion = 1u;
 static constexpr const char *kPackId = "org.itg.drop-dsp";
-static constexpr const char *kPackVersion = "0.6.0";
+static constexpr const char *kPackVersion = "0.7.0";
+static constexpr uint32_t kTimerSelLongId = 1u;
+static constexpr uint32_t kSelLongMs = 550u;
 
 // Pre-rendered LUT dimensions for crisp flicker-free zero-trig drawing
 static constexpr int32_t kArcSize = 136;    // -68 .. +67 around (84, 98)
@@ -54,6 +57,12 @@ enum DspParam : uint32_t {
     P_DROP_STEP = 1,
     P_CLARITY = 2,
     P_ATTACK = 3,
+    P_MODE = 4,
+};
+
+enum InstMode : uint8_t {
+    MODE_GUITAR = 0,
+    MODE_BASS = 1,
 };
 
 enum DropStep : uint8_t {
@@ -89,7 +98,8 @@ struct DropStore {
     uint8_t attack_pct;
     uint8_t sw_mode;
     uint8_t bypassed;
-    uint8_t reserved[5];
+    uint8_t inst_mode;      // 0: GUITAR, 1: BASS (persisted cleanly inside v1 layout)
+    uint8_t reserved[4];
 };
 
 struct AppState {
@@ -107,6 +117,14 @@ struct AppState {
     bool led_init;
     bool led_bypass;
 
+    // Upper-knob (SELECTOR) long-press state machine
+    bool sel_pressed;
+    bool sel_long_handled;
+    bool sel_has_ev_key;
+    bool sel_suppress_click;
+    uint32_t sel_press_ms;
+    uint32_t now_ms;
+
     // Static LUT pointers allocated from App heap once during init()
     uint8_t *arc_lut;   // kArcSize * kArcSize: 0..8 = wedge index, 255 = blank
     uint8_t *ring_lut;  // kRingSize * kRingSize: 0..100 = clockwise % along ring, 255 = blank
@@ -118,6 +136,8 @@ static constexpr uint16_t COL_WHITE     = RESONA_RGB(246, 248, 252);
 static constexpr uint16_t COL_SILVER    = RESONA_RGB(218, 222, 232);
 static constexpr uint16_t COL_CRIMSON   = RESONA_RGB(232, 32, 48);
 static constexpr uint16_t COL_ORANGE    = RESONA_RGB(255, 68, 24);
+static constexpr uint16_t COL_CYAN      = RESONA_RGB(0, 195, 235);
+static constexpr uint16_t COL_AMBER     = RESONA_RGB(255, 176, 20);
 static constexpr uint16_t COL_DARK_RED  = RESONA_RGB(78, 18, 24);
 static constexpr uint16_t COL_CHARCOAL  = RESONA_RGB(52, 56, 64);
 static constexpr uint16_t COL_TRACK     = RESONA_RGB(38, 42, 50);
@@ -213,6 +233,7 @@ void store_defaults(DropStore &st)
     st.attack_pct = 80u;
     st.sw_mode = SW_LATCH;
     st.bypassed = 0u;
+    st.inst_mode = MODE_GUITAR;
     for (unsigned i = 0u; i < sizeof(st.reserved); ++i) st.reserved[i] = 0u;
 }
 
@@ -227,6 +248,7 @@ void store_load(AppState &s)
         loaded.attack_pct = static_cast<uint8_t>(clampi(loaded.attack_pct, 0, 100));
         loaded.sw_mode = (loaded.sw_mode != 0u) ? SW_MOMENT : SW_LATCH;
         loaded.bypassed = loaded.bypassed ? 1u : 0u;
+        loaded.inst_mode = (loaded.inst_mode != 0u) ? MODE_BASS : MODE_GUITAR;
         s.store = loaded;
         return;
     }
@@ -247,11 +269,14 @@ void sync_all_dsp(AppState &s)
     s.fx.param(s.handle, P_DROP_STEP, static_cast<float>(s.store.drop_step));
     s.fx.param(s.handle, P_CLARITY, static_cast<float>(s.store.clarity_pct));
     s.fx.param(s.handle, P_ATTACK, static_cast<float>(s.store.attack_pct));
+    s.fx.param(s.handle, P_MODE, static_cast<float>(s.store.inst_mode));
 }
 
 void sync_input_policy(AppState &s)
 {
     if (!s.p->input_config) return;
+    // SELECTOR uses release-based click so long-press hold (~550ms) never triggers a premature click
+    (void)s.p->input_config(RESONA_INPUT_SELECTOR, 0u);
     // Instant press-on-down response in LATCH mode; release-tracking in MOMENT mode
     const uint32_t flags = (s.store.sw_mode == SW_MOMENT) ? 0u : RESONA_INPUT_PRESS_ON_DOWN;
     (void)s.p->input_config(RESONA_INPUT_CUSTOMIZE, flags);
@@ -384,18 +409,29 @@ void draw_screen(AppState &s)
     const bool bp = (s.store.bypassed != 0u);
     const uint8_t step = s.store.drop_step;
 
-    // 1. Header Bar: Bold "ITG DROP" left, Crimson Dot + ACTIVE/BYPASS right
+    // 1. Header Bar: Bold "ITG DROP" left, Mode Badge (GUITAR/BASS) center, Crimson Dot + ACTIVE/BYPASS right
     const uint16_t hdr_title_col = bp ? COL_DIM : COL_WHITE;
-    ui->text(ui->ctx, 10, 6, 2u, hdr_title_col, "ITG DROP");
-    ui->text(ui->ctx, 11, 6, 2u, hdr_title_col, "ITG DROP");
+    ui->text(ui->ctx, 8, 6, 2u, hdr_title_col, "ITG DROP");
+    ui->text(ui->ctx, 9, 6, 2u, hdr_title_col, "ITG DROP");
+
+    // Instrument mode pill badge in empty header gap (x=114..210, y=2..24) with large 2x font
+    const bool is_bass = (s.store.inst_mode == MODE_BASS);
+    const uint16_t mode_accent = is_bass ? COL_AMBER : COL_CYAN;
+    const uint16_t mode_fill = bp ? COL_CHARCOAL : mode_accent;
+    const uint16_t mode_txt_col = bp ? COL_DIM : COL_BG;
+    draw_rounded_pill(px, stride, 114, 2, 96, 22, 11, mode_fill, mode_accent, bp);
+    const char *mode_txt = is_bass ? "BASS" : "GUITAR";
+    const int32_t mode_tw = static_cast<int32_t>(strlen(mode_txt)) * 12 - 2;
+    const int32_t mode_tx = 114 + (96 - mode_tw) / 2;
+    ui->text(ui->ctx, mode_tx, 6, 2u, mode_txt_col, mode_txt);
 
     if (bp) {
-        draw_filled_circle(px, stride, 224, 13, 6, COL_CHARCOAL);
-        ui->text(ui->ctx, 236, 6, 2u, COL_DIM, "BYPASS");
+        draw_filled_circle(px, stride, 228, 13, 6, COL_CHARCOAL);
+        ui->text(ui->ctx, 240, 6, 2u, COL_DIM, "BYPASS");
     } else {
-        draw_filled_circle(px, stride, 224, 13, 6, COL_CRIMSON);
-        ui->text(ui->ctx, 236, 6, 2u, COL_WHITE, "ACTIVE");
-        ui->text(ui->ctx, 237, 6, 2u, COL_WHITE, "ACTIVE");
+        draw_filled_circle(px, stride, 228, 13, 6, COL_CRIMSON);
+        ui->text(ui->ctx, 240, 6, 2u, COL_WHITE, "ACTIVE");
+        ui->text(ui->ctx, 241, 6, 2u, COL_WHITE, "ACTIVE");
     }
 
     // 2. Left Main Area: 9-Segment Block Arc Dial (ONLY 1 active segment illuminated!)
@@ -511,11 +547,27 @@ void draw_screen(AppState &s)
     // Optional warning if DSP pack is missing on real hardware
     if (s.dsp_error != RESONA_OK && s.dsp_error != RESONA_ERR_UNSUPPORTED) {
         ui->rect(ui->ctx, 8, 158, 304, 12, COL_CRIMSON);
-        ui->text(ui->ctx, 14, 160, 1u, COL_WHITE, "INSTALL ITG DROP DSP (0.6.0)");
+        ui->text(ui->ctx, 14, 160, 1u, COL_WHITE, "INSTALL ITG DROP DSP (0.7.0)");
     }
 
     s.p->screen_present(0, 0, 320, 172);
     s.dirty = false;
+}
+
+void cycle_focus(AppState &s)
+{
+    s.focus = static_cast<FocusItem>((static_cast<int>(s.focus) + 1) % FOCUS_COUNT);
+    s.dirty = true;
+}
+
+void toggle_inst_mode(AppState &s)
+{
+    s.store.inst_mode = (s.store.inst_mode == MODE_BASS) ? MODE_GUITAR : MODE_BASS;
+    store_save(s);
+    if (s.dsp_ready) {
+        s.fx.param(s.handle, P_MODE, static_cast<float>(s.store.inst_mode));
+    }
+    s.dirty = true;
 }
 
 void apply_bypass(AppState &s, bool bypassed, bool persist)
@@ -533,6 +585,12 @@ int init(void *state, const resona_platform *platform)
 {
     AppState *s = static_cast<AppState *>(state);
     s->p = platform;
+    s->sel_pressed = false;
+    s->sel_long_handled = false;
+    s->sel_has_ev_key = false;
+    s->sel_suppress_click = false;
+    s->sel_press_ms = 0u;
+    s->now_ms = 0u;
     const int splash = resona_startup_splash_apply(platform, kItgSplash, sizeof kItgSplash);
     if (splash < 0 && splash != RESONA_ERR_UNSUPPORTED && platform && platform->log) {
         platform->log("ITG Splash: boot animation could not be saved");
@@ -554,6 +612,7 @@ void event(void *state, const resona_app_event *ev)
 {
     AppState *s = static_cast<AppState *>(state);
     if (!ev) return;
+    s->now_ms = ev->time_ms;
 
     switch (ev->kind) {
         case RESONA_APP_EV_INPUT: {
@@ -568,9 +627,24 @@ void event(void *state, const resona_app_event *ev)
                         if (s->dsp_ready) s->fx.param(s->handle, P_DROP_STEP, static_cast<float>(next));
                         s->dirty = true;
                     }
+                } else if (in.kind == RESONA_EVENT_LONG) {
+                    // Long-press toggle (preview/fallback path if EV_KEY timer did not already fire)
+                    if (!s->sel_long_handled) {
+                        toggle_inst_mode(*s);
+                        if (s->sel_pressed) {
+                            s->sel_long_handled = true;
+                        }
+                        if (s->sel_has_ev_key) {
+                            s->sel_suppress_click = true;
+                        }
+                    }
                 } else if (in.kind == RESONA_EVENT_CLICK) {
-                    s->focus = static_cast<FocusItem>((static_cast<int>(s->focus) + 1) % FOCUS_COUNT);
-                    s->dirty = true;
+                    // Suppress click that may trail a handled long press; handle short click if EV_KEY absent
+                    if (s->sel_suppress_click) {
+                        s->sel_suppress_click = false;
+                    } else if (!s->sel_has_ev_key) {
+                        cycle_focus(*s);
+                    }
                 }
             } else if (in.input == RESONA_INPUT_CUSTOMIZE) {
                 if (in.kind == RESONA_EVENT_TURN) {
@@ -611,12 +685,47 @@ void event(void *state, const resona_app_event *ev)
             break;
         }
         case RESONA_APP_EV_KEY: {
-            if (ev->u.key.key >= 2u) {
+            if (ev->u.key.key == 0u) {
+                // Upper knob (SELECTOR) raw press/release state machine: 550 ms long-press toggle
+                s->sel_has_ev_key = true;
+                if (ev->u.key.down != 0u) {
+                    s->sel_pressed = true;
+                    s->sel_long_handled = false;
+                    s->sel_suppress_click = false;
+                    s->sel_press_ms = ev->time_ms;
+                    if (s->p->timer_start) {
+                        (void)s->p->timer_start(kTimerSelLongId, kSelLongMs, 0u);
+                    }
+                } else {
+                    if (s->p->timer_stop) {
+                        s->p->timer_stop(kTimerSelLongId);
+                    }
+                    if (s->sel_pressed) {
+                        if (s->sel_long_handled) {
+                            // Released after long press already toggled mode -> suppress trailing click
+                            s->sel_suppress_click = true;
+                        } else {
+                            // Short press released before threshold -> cycle focus cleanly
+                            cycle_focus(*s);
+                        }
+                    }
+                    s->sel_pressed = false;
+                    s->sel_long_handled = false;
+                }
+            } else if (ev->u.key.key >= 2u) {
                 if (s->store.sw_mode == SW_MOMENT) {
                     apply_bypass(*s, ev->u.key.down == 0u, false);
                 } else if (ev->u.key.down) {
                     apply_bypass(*s, s->store.bypassed == 0u, true);
                 }
+            }
+            break;
+        }
+        case RESONA_APP_EV_TIMER: {
+            if (ev->u.timer.id == kTimerSelLongId && s->sel_pressed && !s->sel_long_handled) {
+                s->sel_long_handled = true;
+                s->sel_suppress_click = true;
+                toggle_inst_mode(*s);
             }
             break;
         }
@@ -671,9 +780,15 @@ void event(void *state, const resona_app_event *ev)
     }
 }
 
-void frame(void *state, uint32_t)
+void frame(void *state, uint32_t ms)
 {
     AppState *s = static_cast<AppState *>(state);
+    s->now_ms = ms;
+    if (s->sel_pressed && !s->sel_long_handled && (ms - s->sel_press_ms >= kSelLongMs)) {
+        s->sel_long_handled = true;
+        s->sel_suppress_click = true;
+        toggle_inst_mode(*s);
+    }
     if (s->dirty) {
         draw_screen(*s);
     }
