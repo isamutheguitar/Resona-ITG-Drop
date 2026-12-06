@@ -13,10 +13,10 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.hpp: v0.8.1 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter.
+// DropDsp.hpp: v0.8.2 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter.
 //   Architecture:
 //   - GUITAR mode: Dual-Band MR-STFT (LF < 375 Hz @ 24 kHz N=2048 + HF >= 375 Hz @ 48 kHz N=2048, 597 samp / 12.44 ms)
-//   - BASS mode: Full-band 48 kHz pitch-synchronized WSOLA (15 Hz HPF, early 1-period lock, 128-samp idle hold, 8 ms Hann xfade, int+frac Hermite)
+//   - BASS mode: Full-band 48 kHz pitch-synchronized WSOLA (15 Hz HPF, division-free early 1*T lock, 128-samp idle hold, 8 ms Hann xfade, int+frac Hermite)
 //   - Static memory layout (no dynamic allocation), 129x8 Blackman-Sinc LUT, 32-band Bark formant / CLARITY shelf.
 #ifndef DROP_DSP_HPP
 #define DROP_DSP_HPP

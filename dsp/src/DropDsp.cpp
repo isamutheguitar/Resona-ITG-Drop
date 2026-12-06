@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.cpp: v0.8.1 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Guitar Dual-Band MR-STFT + Bass Low-Latency WSOLA).
+// DropDsp.cpp: v0.8.2 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Guitar Dual-Band MR-STFT + Bass Low-CPU/Latency WSOLA).
 #include "DropDsp.hpp"
 #include <resona/math.h>
 
@@ -1412,8 +1412,9 @@ void DropDsp::process_mode(const float *in, float *out, uint32_t frames)
 
 ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_lag, bool force, bool &corr_ok) const
 {
-    constexpr uint32_t kWinLp = 96u; // 96 * 8 = 768 samples (16.0 ms) prevents B0/E1 half-period lock
-    const uint32_t min_j_lp = 25u;   // 200 samples (~240 Hz max fundamental)
+    constexpr uint32_t kWinLp = 96u;  // 96 * 8 = 768 samples (16.0 ms) prevents B0/E1 half-period lock
+    constexpr uint32_t kTapsLp = 48u; // Stride-2 subsampling of 550 Hz LP stream (6 kHz -> 3 kHz effective)
+    const uint32_t min_j_lp = 25u;    // 200 samples (~240 Hz max fundamental)
     const uint32_t d_int = static_cast<uint32_t>(cur_lag);
     if (cur_lag <= 32.0f) {
         corr_ok = false;
@@ -1428,11 +1429,11 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
 
     const uint32_t lag_lp = d_int / kBassDecim;
     const uint32_t p1_lp = (bass.lp_wr + kBassLpSize - (lag_lp & kBassLpMask)) & kBassLpMask;
-    float tmpl[kWinLp];
+    float tmpl[kTapsLp];
     float t_en = 0.0f;
-    for (uint32_t k = 0u; k < kWinLp; ++k) {
-        const float v = bass.lp_ring[(p1_lp + kBassLpSize - kWinLp + 1u + k) & kBassLpMask];
-        tmpl[k] = v;
+    for (uint32_t t = 0u; t < kTapsLp; ++t) {
+        const float v = bass.lp_ring[(p1_lp + kBassLpSize - kWinLp + 1u + t * 2u) & kBassLpMask];
+        tmpl[t] = v;
         t_en += v * v;
     }
     if (t_en < 1e-8f) {
@@ -1440,40 +1441,80 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
         return (cur_lag > kBassIdleLag + 16.0f) ? static_cast<uint32_t>(cur_lag - kBassIdleLag) : 0u;
     }
 
-    // Unbiased search lets the earliest clean 1*T match reset lag immediately back near ~24 samples
+    // Division-free stride-2 coarse search via cross-multiplication (dot^2 * best_den > best_num * cen)
     uint32_t best_j_lp = min_j_lp;
-    float best_score = -1e20f;
-    for (uint32_t j_lp = min_j_lp; j_lp <= max_j_lp; ++j_lp) {
+    float best_num = 0.0f;
+    float best_den = 1.0f;
+    bool has_any = false;
+    bool has_pos = false;
+    for (uint32_t j_lp = min_j_lp; j_lp <= max_j_lp; j_lp += 2u) {
         const uint32_t p2_lp = (p1_lp + j_lp) & kBassLpMask;
         float dot = 0.0f;
         float c_en = 1e-9f;
-        for (uint32_t k = 0u; k < kWinLp; ++k) {
-            const float v = bass.lp_ring[(p2_lp + kBassLpSize - kWinLp + 1u + k) & kBassLpMask];
-            dot += tmpl[k] * v;
+        for (uint32_t t = 0u; t < kTapsLp; ++t) {
+            const float v = bass.lp_ring[(p2_lp + kBassLpSize - kWinLp + 1u + t * 2u) & kBassLpMask];
+            dot += tmpl[t] * v;
             c_en += v * v;
         }
-        const float score = (dot >= 0.0f) ? ((dot * dot) / c_en) : -((dot * dot) / c_en);
-        if (score > best_score) {
-            best_score = score;
-            best_j_lp = j_lp;
+        if (dot >= 0.0f) {
+            const float d2 = dot * dot;
+            if (!has_pos || (d2 * best_den > best_num * c_en)) {
+                has_pos = true;
+                has_any = true;
+                best_num = d2;
+                best_den = c_en;
+                best_j_lp = j_lp;
+            }
+        } else if (!has_pos) {
+            const float d2 = -(dot * dot);
+            if (!has_any || (d2 * best_den > best_num * c_en)) {
+                has_any = true;
+                best_num = d2;
+                best_den = c_en;
+                best_j_lp = j_lp;
+            }
         }
     }
-    // 0.93^2 = 0.8649 (sqrtf-free cosine check on 16 ms LP template)
-    if (!force && best_score < (0.8649f * t_en)) {
+    // Check +/- 1 LP neighbor around best coarse candidate
+    for (int32_t djl = -1; djl <= 1; djl += 2) {
+        const int32_t j_lp = static_cast<int32_t>(best_j_lp) + djl;
+        if (j_lp < static_cast<int32_t>(min_j_lp) || j_lp > static_cast<int32_t>(max_j_lp)) continue;
+        const uint32_t p2_lp = (p1_lp + static_cast<uint32_t>(j_lp)) & kBassLpMask;
+        float dot = 0.0f;
+        float c_en = 1e-9f;
+        for (uint32_t t = 0u; t < kTapsLp; ++t) {
+            const float v = bass.lp_ring[(p2_lp + kBassLpSize - kWinLp + 1u + t * 2u) & kBassLpMask];
+            dot += tmpl[t] * v;
+            c_en += v * v;
+        }
+        if (dot >= 0.0f) {
+            const float d2 = dot * dot;
+            if (!has_pos || (d2 * best_den > best_num * c_en)) {
+                has_pos = true;
+                best_num = d2;
+                best_den = c_en;
+                best_j_lp = static_cast<uint32_t>(j_lp);
+            }
+        }
+    }
+    // 0.93^2 = 0.8649 (sqrtf/fdiv-free cosine check on 16 ms LP template)
+    if (!force && (!has_pos || (best_num < 0.8649f * t_en * best_den))) {
         corr_ok = false;
         return 0u;
     }
 
-    // 48 kHz +/- 8 sample fine alignment
+    // 48 kHz +/- 8 sample fine alignment (32-tap stride 2, zero division)
     const int32_t center_j = static_cast<int32_t>(best_j_lp * kBassDecim);
     const int32_t min_j = 180;
     const int32_t max_j = static_cast<int32_t>(max_j_48k);
     int32_t best_j = (center_j < min_j) ? min_j : ((center_j > max_j) ? max_j : center_j);
-    float best_fine = -1e20f;
-    constexpr uint32_t kFineWin = 64u;
-    float fine_tmpl[kFineWin];
-    for (uint32_t k = 0u; k < kFineWin; ++k) {
-        fine_tmpl[k] = bass.ring[(pos1_abs + kBassBufSize - kFineWin + 1u + k) & kBassBufMask];
+    float f_num = -1.0f;
+    float f_den = 1.0f;
+    bool f_pos = false;
+    constexpr uint32_t kFineTaps = 32u;
+    float fine_tmpl[kFineTaps];
+    for (uint32_t t = 0u; t < kFineTaps; ++t) {
+        fine_tmpl[t] = bass.ring[(pos1_abs + kBassBufSize - 64u + 1u + t * 2u) & kBassBufMask];
     }
     for (int32_t off = -8; off <= 8; ++off) {
         const int32_t j = center_j + off;
@@ -1481,27 +1522,30 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
         const uint32_t p2 = pos1_abs + static_cast<uint32_t>(j);
         float dot = 0.0f;
         float c_en = 1e-9f;
-        for (uint32_t k = 0u; k < kFineWin; ++k) {
-            const float vc = bass.ring[(p2 + kBassBufSize - kFineWin + 1u + k) & kBassBufMask];
-            dot += fine_tmpl[k] * vc;
+        for (uint32_t t = 0u; t < kFineTaps; ++t) {
+            const float vc = bass.ring[(p2 + kBassBufSize - 64u + 1u + t * 2u) & kBassBufMask];
+            dot += fine_tmpl[t] * vc;
             c_en += vc * vc;
         }
-        const float score = (dot >= 0.0f) ? ((dot * dot) / c_en) : -((dot * dot) / c_en);
-        if (score > best_fine) {
-            best_fine = score;
-            best_j = j;
+        if (dot >= 0.0f) {
+            const float d2 = dot * dot;
+            if (!f_pos || (d2 * f_den > f_num * c_en)) {
+                f_pos = true;
+                f_num = d2;
+                f_den = c_en;
+                best_j = j;
+            }
         }
     }
 
-    // Verify 48 kHz waveform lock over 384 samples (8.0 ms) without sqrtf (0.90^2 = 0.81)
-    constexpr uint32_t kVerWin = 384u;
+    // Verify 48 kHz waveform lock over 384 samples (8.0 ms, stride-4 = 96 taps) without sqrtf/fdiv (0.90^2 = 0.81)
     const uint32_t p2_ver = pos1_abs + static_cast<uint32_t>(best_j);
     float vdot = 0.0f;
     float ven1 = 1e-9f;
     float ven2 = 1e-9f;
-    for (uint32_t k = 0u; k < kVerWin; ++k) {
-        const float a1 = bass.ring[(pos1_abs + kBassBufSize - kVerWin + 1u + k) & kBassBufMask];
-        const float a2 = bass.ring[(p2_ver + kBassBufSize - kVerWin + 1u + k) & kBassBufMask];
+    for (uint32_t k = 0u; k < 384u; k += 4u) {
+        const float a1 = bass.ring[(pos1_abs + kBassBufSize - 384u + 1u + k) & kBassBufMask];
+        const float a2 = bass.ring[(p2_ver + kBassBufSize - 384u + 1u + k) & kBassBufMask];
         vdot += a1 * a2;
         ven1 += a1 * a1;
         ven2 += a2 * a2;
@@ -1607,7 +1651,7 @@ ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32
                         bass.in_xfade = true;
                         bass.xf_pos = 0u;
                     } else {
-                        bass.cooldown = 16u;
+                        bass.cooldown = 96u; // Guarantee <= 1 search per 64-frame audio block
                     }
                 }
             }
@@ -1620,7 +1664,7 @@ ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32
             if (bass.xf_pos >= kBassFadeLen) {
                 bass.lag = bass.lag2;
                 bass.in_xfade = false;
-                bass.cooldown = 64u;
+                bass.cooldown = 128u;
             }
         }
         bass.wr++;
