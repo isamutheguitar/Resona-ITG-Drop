@@ -9,20 +9,28 @@
 -->
 
 **Sound Module ID:** `org.itg.drop-dsp`  
-**Version:** `0.7.1` (Resona Platform ABI 2, 48 kHz Native, C++17 Templated Hybrid Dual-Band)  
+**Version:** `0.8.0` (Resona Platform ABI 2, 48 kHz Native, C++17 Hybrid Guitar MR-STFT + Bass WSOLA)  
 **License:** GNU General Public License v3.0 (GPL-3.0, per Resona SDK 1.0.0)
 
 ![ITG DROP DSP screen](images/screen.png)
 
-A high-headroom 48 kHz native polyphonic drop-tuning DSP engine for the LIVTRA Resona Box, engineered to down-tune chords and single-note riffs cleanly from `-1` to `-7` semitones, `-1 OCT` (`-12 st`), or `O+D` (Octave + Dry).  
-In **v0.7.1**, `ITG DROP DSP` upgrades to a **C++17 Hybrid Dual-Band MR-STFT architecture** sharing a unified `N = 2048` Radix-`(4,4,4,4,4)` FFT core with **zero dynamic memory allocation** and **`597`-sample (`12.44 ms`) nominal DSP latency**:
+A high-headroom 48 kHz native drop-tuning DSP engine for the LIVTRA Resona Box, engineered to down-tune guitar chords and bass grooves cleanly from `-1` to `-7` semitones, `-1 OCT` (`-12 st`), or `O+D` (Octave + Dry).  
 
-- **LF Band (`< 375 Hz`, `24 kHz` via 23-tap Halfband FIR, `N = 2048, H = 64, M = 256`, `11.72 Hz/bin`)** — Preserves full `N = 4096`-equivalent frequency resolution for polyphonic low-end chords (`E2+B2`, `Em`, `Amaj`) and sub-50 Hz bass fundamentals (`B0 = 30.87 Hz`, `E1 = 41.20 Hz`).
-- **HF Band (`>= 375 Hz`, `48 kHz` native, `N = 2048, H = 128, M = 512`, `Hann r = 1792`, `23.44 Hz/bin`)** — Uses a tight `42.7 ms` short window across pick-attack harmonics (`0.375–12.00 kHz`), eliminating the `+8 ms` post-attack dip and `+20–32 ms` delayed secondary bloom ("short-delay" temporal smear) seen in full-band `N = 4096` (`dip_bloom`: `0.35 → 0.05`) while improving upper-harmonic chord SNR (`+5.1 dB`) and lowering Resona Box CPU load by ~14–23%.
+**What's new in `v0.8.0`**: Replaced Bass mode with a full-band 48 kHz pitch-synchronized WSOLA engine with integer/fractional lag separation and flat low-end response, eliminating upper dissonant ghost tones and extended-runtime high-frequency crackle while cutting Bass CPU load to ~4.8%.
+
+## Dual-Engine Instrument Profiles (`GUITAR` / `BASS`)
+
+- **`GUITAR` Mode (Hybrid Dual-Band MR-STFT, `597`-sample / `12.44 ms` latency)**:
+  - **LF Band (`< 375 Hz`, `24 kHz` via 23-tap Halfband FIR, `N = 2048, H = 64, M = 256`, `11.72 Hz/bin`, `Tukey r = 1536`, `45 Hz` HPF)** — Preserves polyphonic low-end chord clarity (`Epow`, `Em`, `Amaj`).
+  - **HF Band (`>= 375 Hz`, `48 kHz` native, `N = 2048, H = 128, M = 512`, `Hann r = 1792`, `23.44 Hz/bin`, `<= 12.00 kHz`)** — Eliminates transient double-attack smear (`dip_bloom: 0.05`) with `-59.4 to -65.4 dB` hardware ASR.
+- **`BASS` Mode (Full-Band `48 kHz` Pitch-Synchronized WSOLA)**:
+  - **Pure Full-Band Time-Domain Shifting (`15 Hz` HPF, `4096`-sample ring, `16 ms` Hann crossfade)** — Delivers tight, natural `E1` / `B0` sub-bass fundamentals with **zero** upper-pitch phase-vocoder ghost overtones and **zero** artificial low-shelf mud.
+  - **Extended-Runtime Stability** — Integer/fractional lag separation prevents `float32` mantissa quantization crackle even after long sets past `5.8` minutes (`> 2^24` samples).
+  - **High-Efficiency Pitch Tracking** — `8x` decimated (`6 kHz`) correlation search followed by `48 kHz` `±6`-sample fine alignment keeps hardware CPU load around `4.8%` (`28.1%` peak).
 
 ## Companion Box App
 
-- **ITG DROP** `0.7.1` (`org.itg.drop-box`) — Recommended dedicated Box App featuring ITG boot splash, 9-segment instrument arc gauge, large **`GUITAR`** (cyan) / **`BASS`** (amber) header badge toggled via **550 ms upper-knob long-press** (click-misfire protected), dual rotary rings (`CLARITY` & `ATTACK`), `LATCH` / `MOMENT` footswitch control, crimson RGB LED feedback, persistent `app_store` settings, and external MIDI automation.
+- **ITG DROP** `0.8.0` (`org.itg.drop-box`) — Recommended dedicated Box App featuring ITG boot splash, 9-segment instrument arc gauge, large **`GUITAR`** (cyan) / **`BASS`** (amber) header badge toggled via **550 ms upper-knob long-press** (click-misfire protected), dual rotary rings (`CLARITY` & `ATTACK`), `LATCH` / `MOMENT` footswitch control, crimson RGB LED feedback, persistent `app_store` settings, and external MIDI automation.
 
 ## Encoder controls (standalone module UI)
 
@@ -37,28 +45,24 @@ When opened directly inside a factory chain or standalone sound module slot (`BY
 | Index | Name | Range | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `0` | `BYPASS` | `0..1` (`ACTIVE` / `BYPASS`) | `0` (`ACTIVE`) | Zero-latency dry bypass with 3 ms clickless crossfade |
-| `1` | `DROP STEP` | `0..8` (`-1` .. `-7`, `OCT`, `O+D`) | `2` (`-3`) | Polyphonic down-shift step (`-1` to `-7` st, `-12 st`, or `-12 st + Dry`) |
-| `2` | `CLARITY` | `0 – 100 %` (step `5%`) | `65 %` | 32-band Bark-scaled continuous formant envelope compensation (`~35 Hz – 15.5 kHz`, crossover-guarded) |
-| `3` | `ATTACK` | `0 – 100 %` (step `5%`) | `80 %` | Envelope-gated HF spectral-flux onset sync & `>= 3 kHz` transient preservation |
-| `4` | `MODE` | `0..1` (`GUITAR` / `BASS`) | `0` (`GUITAR`) | Instrument profile (`GUITAR`: LF `Tukey r=1536` / `45 Hz` HPF / `12.00 kHz` BW; `BASS`: LF `Hann r=1920` / `22 Hz` HPF / `7.97 kHz` BW) with pop-free switch fade |
+| `1` | `DROP STEP` | `0..8` (`-1` .. `-7`, `OCT`, `O+D`) | `2` (`-3`) | Polyphonic/bass down-shift step (`-1` to `-7` st, `-12 st`, or `-12 st + Dry`) |
+| `2` | `CLARITY` | `0 – 100 %` (step `5%`) | `65 %` | **GUITAR**: 32-band Bark formant compensation (`~35 Hz – 15.5 kHz`)<br>**BASS**: `2.2 kHz` presence high-shelf (`0 dB` flat at default `65%`, `-3.5 .. +2.5 dB`) |
+| `3` | `ATTACK` | `0 – 100 %` (step `5%`) | `80 %` | **GUITAR**: HF spectral-flux onset sync (`>= 3 kHz`)<br>**BASS**: Envelope-gated WSOLA splice hold across pick/slap attacks (`> 10%`) |
+| `4` | `MODE` | `0..1` (`GUITAR` / `BASS`) | `0` (`GUITAR`) | Instrument profile (`GUITAR`: Dual-Band MR-STFT / `BASS`: 48 kHz WSOLA) with pop-free reset |
 
-## Architecture Highlights (v0.7.1)
+## Architecture Highlights (v0.8.0)
 
-1. **Hybrid Dual-Band Polyphonic Pipeline (`597`-sample / `12.44 ms` aligned latency in both modes)**
-   - **Zero-Frame-Size-Assumption Halfband Split**: Input passes sample-by-sample (`hb_phase`) through a 23-tap Blackman-Harris halfband decimator (`48 kHz → 24 kHz`), parallel `LF` (`< 375 Hz`, `11.72 Hz/bin`) + `HF` (`>= 375 Hz`, `23.44 Hz/bin`) `N = 2048` MR-STFT engines, and a 23-tap halfband interpolator (`24 kHz → 48 kHz`), phase/delay-aligned to the exact sample against `HF` (`kHbDelay48k = 22`) and `O+D` dry compensation (`597` samples). Output is bit-invariant (`0.00e+00`) across `64 / 17 / 1`-frame blocks.
-   - **Sweep & Low-End Cleanliness**: Retains `v0.7.0` harmonic-safe lowest-peak $C^1$ skirt fade (`peaks[0] >= 13`) and `±4`-bin `<-14 dB` sidelobe suppression while unfolding `mag[k]` from `k = 2` in `HF` to prevent boundary-edge false peak triggers below `281 Hz`.
-   - **`GUITAR` Tuning (`IsBass = false`)**: `LF` `Tukey-Hann (r = 1536)` + `HF` `Hann (r = 1792)`, `45 Hz` HPF (`@ 24 / 48 kHz`), `12.00 kHz` (`512`-bin) output bandwidth — preserves polyphonic chord clarity (`Epow 38.33 dB`, `Emin 35.93 dB`, `Amaj 40.09 dB`, `Gchd 35.03 dB`) with razor-sharp transient response (`dip_bloom: 0.35 → 0.05`).
-   - **`BASS` Tuning (`IsBass = true`)**: `LF` `Hann (r = 1920)` + `HF` `Hann (r = 1792)`, `22 Hz` HPF (`B0 = 30.87 Hz → 26.00 Hz`, `E1 = 41.20 Hz → 34.75 Hz`), `~7.97 kHz` (`340`-bin) bandwidth.
-2. **Reduced Static SRAM & Lower Device CPU**
-   - Replacing `N = 4096` arrays with shared `N = 2048` workspace buffers (`out_re/im[1024]`, `twid_cos[2048]`, `bitrev_swaps[512]`, `BandState<Lf/Hf>`) reduces device SRAM (`fast_bytes = 160,384 B`, down from `164,992 B`; `state_size = 102,044 B`) with zero heap allocation.
-3. **Verified Hardware Performance (`Resona Box`, `unit: 3160046836`, `firmware: 1.04`, `period = 5333 ticks`)**
-   - **Device Load & CPU**: `entry: 97` (`org.itg.drop-box`), `faults = 0`, `tripped = false`, `last_ticks = 2493–2673` (`46.7%–50.1%` period, vs `61.4%` in `v0.7.0`), **`peak_ticks = 2788–2793` (`52.3%–52.4%` period, vs `75.9%` in `v0.7.0`)**, whole-chain `Audio 58.1%` (vs `72.4%`), `Fast RAM 236 / 491 KiB free`.
-   - **Realistic Guitar Mode Hardware Loopback Benchmarks (`GUITAR`)**:
-     - `-1` st: **`ASR Score = -63.48 dB`** (`RTL = 15.42 ms / 740 samples`)
-     - `-3` st: **`ASR Score = -59.39 dB`** (`RTL = 14.92 ms / 716 samples`)
-     - `-5` st: **`ASR Score = -65.41 dB`** (`RTL = 16.60 ms / 797 samples`)
+1. **Block-Size Invariance & Click-Free Transitions**:
+   - Both `GUITAR` (`hb_phase` interleaving) and `BASS` (per-sample `process_bass_wsola`) execute sample-by-sample, achieving **`max_diff = 0`** across `64 / 17 / 1`-frame host blocks.
+   - Switching `GUITAR ↔ BASS` runs `reset_for_mode_switch()` cleanly without heap allocation or byte-by-byte `memset()`.
+2. **Compact `.rpk` & Static SRAM Layout**:
+   - `state_size = 123,652 B` (pack meta) / `123,664 B` (`check`), `.rpk = 38,196 B` (`code_bytes = 37,596 B`, `64` relocations).
+3. **Verified Hardware Performance (`Resona Box`, `firmware: 1.04`)**:
+   - **Bass Mode (`BASS`, identical DSP before `0.8.0` version bump)**: `cpu_percent = 4.8%`, `peak_percent = 28.1%`, `fast_bytes = 169,600 B`, `psram_bytes = 47,024 B`, `fault = 0`, `tripped = false`.
+   - **Extended-Runtime Stress Test (`verify_longrun.exe`, `20.6M` samples `> 2^24`, `-4` st on `E1`)**: Shifted `32.70 Hz = -26.97 dB`, non-harmonic bands `44–61 Hz = -75.19 dB` / `70–94 Hz = -75.28 dB`, `5–12 kHz` noise floor `-101.53 dB`.
+   - **Guitar Mode Hardware Loopback (`GUITAR`, `[Realistic Guitar Mode]`)**: `-1` st `ASR = -63.48 dB` (`RTL = 15.42 ms`), `-3` st `ASR = -59.39 dB` (`RTL = 14.92 ms`), `-5` st `ASR = -65.41 dB` (`RTL = 16.60 ms`).
 
-> Technical specifications: [`ITG_DROP_Algorithm_Specification_v0.7.1.md`](ITG_DROP_Algorithm_Specification_v0.7.1.md) (and [`v0.7.0`](ITG_DROP_Algorithm_Specification_v0.7.0.md))
+> Technical specifications: [`ITG_DROP_Algorithm_Specification_v0.8.0.md`](ITG_DROP_Algorithm_Specification_v0.8.0.md) (previous: [`v0.7.1`](ITG_DROP_Algorithm_Specification_v0.7.1.md), [`v0.7.0`](ITG_DROP_Algorithm_Specification_v0.7.0.md))
 
 ## Building, Checking & Deploying
 

@@ -9,38 +9,38 @@
 -->
 
 **App ID:** `org.itg.drop-box`  
-**DSP Dependency:** `org.itg.drop-dsp` (`0.7.1`)  
-**Version:** `0.7.1` (Resona Platform API 1)  
+**DSP Dependency:** `org.itg.drop-dsp` (`0.8.0`)  
+**Version:** `0.8.0` (Resona Platform API 1)  
 **License:** GNU General Public License v3.0 (GPL-3.0, per Resona SDK 1.0.0)
 
 | GUITAR Mode | BASS Mode |
 | :---: | :---: |
 | ![ITG DROP Guitar Screen](images/screen.png) | ![ITG DROP Bass Screen](images/screen_bass.png) |
 
-A dedicated polyphonic drop-tuning pedal Box App for Resona Box combining the **v0.7.1 C++17 Hybrid Dual-Band 48 kHz Polyphonic STFT** DSP engine (`LF < 375 Hz @ 24 kHz N=2048` + `HF >= 375 Hz @ 48 kHz N=2048`, `GUITAR` & `BASS` dual modes, exact `12.44 ms` / `597`-sample nominal DSP delay), ITG boot splash, 9-segment instrument arc gauge, large **`GUITAR` / `BASS`** header mode badge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED feedback, and external MIDI control.
+A dedicated drop-tuning pedal Box App for Resona Box built on **ITG DROP DSP `v0.8.0`** — pairing a **Hybrid Dual-Band 48 kHz Polyphonic MR-STFT** engine for `GUITAR` (`597`-sample / `12.44 ms` latency) with a dedicated **Full-Band 48 kHz Pitch-Synchronized WSOLA** engine for `BASS` (clean `E1`/`B0` weight without ghost overtones or runtime crackle), wrapped in an ITG boot splash, 9-segment arc gauge, **`GUITAR` / `BASS`** header badge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED, and external MIDI control.
 
 ## Included audio algorithm
 
-- **ITG DROP DSP** `0.7.1` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (falls back to any installed version of `org.itg.drop-dsp` if `0.7.1` is absent; otherwise prompts `INSTALL ITG DROP DSP (0.7.1)`).
+- **ITG DROP DSP** `0.8.0` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (falls back to any installed version of `org.itg.drop-dsp` if `0.8.0` is absent; otherwise prompts `INSTALL ITG DROP DSP (0.8.0)`).
 
 ## Instrument Modes (`GUITAR` / `BASS`)
 
 Hold the **Upper Encoder (`SELECTOR`)** for **`550 ms`** to toggle between `GUITAR` and `BASS` mode at any time without releasing into a short-press click:
 
-| Mode Badge | Engine Config | Optimized For | Header Color |
+| Mode Badge | Engine Architecture | Optimized For | Header Color |
 | :--- | :--- | :--- | :--- |
-| **`GUITAR`** | Dual-Band `N=2048`: LF `<375 Hz` (`24 kHz`, Tukey `r=1536`, `11.72 Hz/bin`) + HF `>=375 Hz` (`48 kHz`, Hann `r=1792`, `12.00 kHz` BW), `45 Hz` HPF | Polyphonic chord clarity (`Epow/Em/Amaj/Gchd`) with razor-sharp pick attacks (eliminating short-delay temporal smear) and `-59 to -65 dB` ASR | Cyan (`#00C3EB`) |
-| **`BASS`** | Dual-Band `N=2048`: LF `<375 Hz` (`24 kHz`, Hann `r=1920`, `11.72 Hz/bin`) + HF `>=375 Hz` (`48 kHz`, Hann `r=1792`, `7.97 kHz` BW), `22 Hz` HPF | 4-string `E1` (`41.2 Hz`), 5-string `B0` (`30.9 Hz`) sustain & crisp pick/slap attack clarity | Amber (`#FFB014`) |
+| **`GUITAR`** | Dual-Band MR-STFT (`N=2048`: LF `<375 Hz` @ `24 kHz`, `11.72 Hz/bin` + HF `>=375 Hz` @ `48 kHz`, `Hann r=1792`, `45 Hz` HPF, `597`-sample latency) | Polyphonic chord clarity (`Epow`, `Em`, `Amaj`) & crisp pick attacks (`-59 to -65 dB` hardware ASR) | Cyan (`#00C3EB`) |
+| **`BASS`** | Full-Band `48 kHz` Pitch-Synchronized WSOLA (`15 Hz` HPF, `6 kHz` + `48 kHz` pitch-sync search, `16 ms` Hann splice, ULP-safe Hermite read, flat low end) | Deep, natural 4/5-string bass weight (`E1`, `B0`) with zero ghost overtones, attack splice hold, and ~`4.8%` DSP CPU load | Amber (`#FFB014`) |
 
-- Both modes maintain **`597` samples (`12.44 ms`)** exact sample-aligned DSP delay and clear the synthesis overlap rings safely on toggle with a smooth 3 ms crossfade.
+- Switching modes clears DSP state via `reset_for_mode_switch()` cleanly with zero heap allocation.
 
 ## Drop Steps (`-1` to `O+D`)
 
 | Step | Label | Interval | Notes |
 | :--- | :--- | :--- | :--- |
-| `0` – `6` | `-1` .. `-7` | `-1` to `-7` semitones | Polyphonic semitone drop down-tuning |
+| `0` – `6` | `-1` .. `-7` | `-1` to `-7` semitones | Down-tuning semitone steps |
 | `7` | `OCT` | `-12` semitones | Full octave down |
-| `8` | `O+D` | `-12` semitones + Dry | Octave down mixed with `597`-sample latency-aligned dry signal |
+| `8` | `O+D` | `-12` semitones + Dry | Octave down mixed with delay-aligned dry signal (`597` samp Guitar / `768` samp Bass) |
 
 ## Encoder & Footswitch Controls
 
@@ -67,8 +67,8 @@ All user parameters (`DROP STEP`, `CLARITY`, `ATTACK`, `SW MODE`, `INST MODE`, a
 
 ## Building & Deploying
 
-1. Build, check, and import **`org.itg.drop-dsp` (`0.7.1`)** into the Resona Box sound module bank first (see `../itg_drop_dsp/README.md`).
-2. Build and install **`ITG DROP` (`0.7.1`)**:
+1. Build, check, and import **`org.itg.drop-dsp` (`0.8.0`)** into the Resona Box sound module bank first (see `../itg_drop_dsp/README.md`).
+2. Build and install **`ITG DROP` (`0.8.0`)**:
 
 ```powershell
 resona-lab app build .

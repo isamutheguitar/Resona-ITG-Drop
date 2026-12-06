@@ -1,9 +1,9 @@
 {
   "name": "ITG DROP DSP",
   "id": "org.itg.drop-dsp",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "api": 1,
-  "description": "C++17 hybrid dual-band 48kHz polyphonic drop-tuning DSP engine: 24kHz N=2048 LF (<375Hz, 11.72Hz/bin) + 48kHz N=2048 Hann HF (>=375Hz) eliminating transient smear with Guitar (12.00kHz, 45Hz HPF) & Bass (7.97kHz, 22Hz HPF) modes (597 samp / 12.44ms DSP latency).",
+  "description": "C++17 hybrid 48kHz polyphonic drop-tuning DSP engine: Guitar Dual-Band MR-STFT (24kHz LF + 48kHz HF, 597-samp latency) & Bass full-band 48kHz pitch-synchronized WSOLA (15Hz HPF, 6kHz+48kHz correlation, float32 ULP-free Hermite read, zero ghost overtones).",
   "sources": [
     "src/DropDsp.cpp",
     "src/dsp.cpp",

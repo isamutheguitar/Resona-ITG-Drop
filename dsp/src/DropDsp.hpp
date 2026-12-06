@@ -13,14 +13,11 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.hpp: v0.7.1 C++17 Templated 48kHz Hybrid Dual-Band Polyphonic Drop Shifter.
-//   Architecture (both Guitar and Bass modes share N=2048 FFT kernel):
-//   - LF Band (< 375 Hz, 24 kHz via 23-tap Halfband): N=2048, H=64, M=256 (4.0x COLA, 11.72 Hz/bin)
-//     Guitar: Tukey-Hann r=1536, 45 Hz HPF; Bass: Hann r=1920, 22 Hz HPF.
-//   - HF Band (>= 375 Hz, 48 kHz native): N=2048, H=128, M=512 (4.0x COLA, 23.44 Hz/bin, Hann r=1792)
-//     Guitar: <= 12.00 kHz, 45 Hz HPF; Bass: <= 7.97 kHz, 22 Hz HPF.
-//   - Total latency: 597 samples (12.44 ms @ 48 kHz).
-//   - Static memory layout (no dynamic allocation), 129x8 Blackman-Sinc LUT, 32-band Bark formant.
+// DropDsp.hpp: v0.8.0 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter.
+//   Architecture:
+//   - GUITAR mode: Dual-Band MR-STFT (LF < 375 Hz @ 24 kHz N=2048 + HF >= 375 Hz @ 48 kHz N=2048, 597 samp / 12.44 ms)
+//   - BASS mode: Full-band 48 kHz pitch-synchronized WSOLA (15 Hz HPF, 6 kHz + 48 kHz correlation, 16 ms Hann xfade, int+frac Hermite)
+//   - Static memory layout (no dynamic allocation), 129x8 Blackman-Sinc LUT, 32-band Bark formant / CLARITY shelf.
 #ifndef DROP_DSP_HPP
 #define DROP_DSP_HPP
 
@@ -171,6 +168,37 @@ private:
     template <bool IsBass>
     void process_mode(const float *in, float *out, uint32_t frames);
 
+    void process_bass_wsola(const float *in, float *out, uint32_t frames);
+    void reset_bass_wsola();
+    void update_bass_clarity_coeff();
+    uint32_t bass_find_best_jump(uint32_t pos1_abs, float cur_lag) const;
+
+    static constexpr uint32_t kBassBufSize = 4096u;
+    static constexpr uint32_t kBassBufMask = kBassBufSize - 1u;
+    static constexpr uint32_t kBassDecim = 8u;                       // 48 kHz -> 6 kHz
+    static constexpr uint32_t kBassLpSize = kBassBufSize / kBassDecim; // 512
+    static constexpr uint32_t kBassLpMask = kBassLpSize - 1u;
+    static constexpr uint32_t kBassFadeLen = 768u;                   // 16 ms Hann crossfade @ 48 kHz
+
+    struct BassWsolaState {
+        float ring[kBassBufSize];
+        float lp_ring[kBassLpSize];
+        uint32_t wr;
+        uint32_t lp_wr;
+        uint32_t lp_cnt;
+        uint32_t xf_pos;
+        float lp_state;
+        float lp_acc;
+        float lag;
+        float lag2;
+        bool in_xfade;
+        bool warm;
+        float env_fast;
+        float env_slow;
+        float hpf_z1, hpf_z2;
+        float pres_z1, pres_z2;
+    };
+
     float fs;
     uint32_t total_latency_48k;
 
@@ -192,6 +220,12 @@ private:
     float hpf_lf_g[5], hpf_lf_b[5];
     float hpf_hf_z1, hpf_hf_z2;
     float hpf_lf_z1, hpf_lf_z2;
+
+    // Bass WSOLA biquad tables & state (48 kHz)
+    float bass_hpf_15[5];
+    float bass_pres_coeff[5];
+    float bass_lp_coeff;
+    float bass_fade_lut[kBassFadeLen];
 
     // 23-tap Blackman-Harris Halfband 2x down/upsampler & HF delay alignment
     float hb_h[6];
@@ -224,6 +258,7 @@ private:
 
     LfBand lf;
     HfBand hf;
+    BassWsolaState bass;
 };
 
 #endif

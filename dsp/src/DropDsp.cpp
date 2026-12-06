@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.cpp: v0.7.1 C++17 Templated 48kHz Hybrid Dual-Band Polyphonic Drop Shifter.
+// DropDsp.cpp: v0.8.0 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Guitar Dual-Band MR-STFT + Bass WSOLA).
 #include "DropDsp.hpp"
 #include <resona/math.h>
 
@@ -314,6 +314,38 @@ static void calc_butterworth_hpf(float fc_hz, float fs_hz, float *c)
     c[4] = (1.0f - alpha_q) * a0_inv;       // a2
 }
 
+static void calc_highshelf_biquad(float fc_hz, float db_gain, float slope, float fs_hz, float *c)
+{
+    if (absf(db_gain) < 0.02f) {
+        c[0] = 1.0f; c[1] = 0.0f; c[2] = 0.0f; c[3] = 0.0f; c[4] = 0.0f;
+        return;
+    }
+    const float A = resona_exp2f(db_gain * (0.025f * 3.32192809f)); // 10^(dB/40)
+    const float w0 = kTwoPi * fc_hz / fs_hz;
+    const float cs = resona_cosf(w0);
+    const float sn = resona_sinf(w0);
+    const float alpha = 0.5f * sn * resona_sqrtf((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
+    const float two_sqrtA_alpha = 2.0f * resona_sqrtf(A) * alpha;
+    const float ap1 = A + 1.0f;
+    const float am1 = A - 1.0f;
+    const float a0_inv = 1.0f / (ap1 - am1 * cs + two_sqrtA_alpha);
+    c[0] = (A * (ap1 + am1 * cs + two_sqrtA_alpha)) * a0_inv;
+    c[1] = (-2.0f * A * (am1 + ap1 * cs)) * a0_inv;
+    c[2] = (A * (ap1 + am1 * cs - two_sqrtA_alpha)) * a0_inv;
+    c[3] = (2.0f * (am1 - ap1 * cs)) * a0_inv;
+    c[4] = (ap1 - am1 * cs - two_sqrtA_alpha) * a0_inv;
+}
+
+inline float step_biquad(float x, const float *c, float &z1, float &z2)
+{
+    const float y = c[0] * x + z1;
+    const float nz1 = c[1] * x - c[3] * y + z2;
+    const float nz2 = c[2] * x - c[4] * y;
+    z1 = (absf(nz1) < 1e-20f) ? 0.0f : nz1;
+    z2 = (absf(nz2) < 1e-20f) ? 0.0f : nz2;
+    return y;
+}
+
 template <uint32_t N, uint32_t H, uint32_t M, uint32_t RiseLen>
 static void init_band_windows(float *wa, float *ws)
 {
@@ -368,11 +400,17 @@ constexpr uint32_t band_out_zero_len()
 
 void DropDsp::init_tables()
 {
-    // 1) Dual-rate Butterworth HPFs: HF runs @ fs (48 kHz), LF runs @ fs/2 (24 kHz)
+    // 1) Dual-rate Butterworth HPFs & Bass WSOLA filter/LUT tables
     calc_butterworth_hpf(45.0f, fs, hpf_hf_g);
     calc_butterworth_hpf(22.0f, fs, hpf_hf_b);
     calc_butterworth_hpf(45.0f, fs * 0.5f, hpf_lf_g);
     calc_butterworth_hpf(22.0f, fs * 0.5f, hpf_lf_b);
+    calc_butterworth_hpf(15.0f, fs, bass_hpf_15);
+    bass_lp_coeff = 1.0f - resona_expf(-kTwoPi * 550.0f / fs);
+    for (uint32_t i = 0u; i < kBassFadeLen; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(kBassFadeLen);
+        bass_fade_lut[i] = 0.5f * (1.0f - resona_cosf(kPi * u));
+    }
 
     // 2) 23-tap Blackman-Harris Halfband FIR odd symmetric taps (DC gain = 1.0)
     float hb_sum = 0.0f;
@@ -539,8 +577,36 @@ void DropDsp::init(float sample_rate)
     attack_pct = 80.0f;
 
     init_tables();
+    update_bass_clarity_coeff();
     rebuild_step_lut();
     reset();
+}
+
+void DropDsp::update_bass_clarity_coeff()
+{
+    const float diff_pct = clarity_pct - 65.0f;
+    const float db = clampf(diff_pct * (2.5f / 35.0f), -3.5f, 2.5f);
+    calc_highshelf_biquad(2200.0f, db, 0.707f, fs, bass_pres_coeff);
+}
+
+void DropDsp::reset_bass_wsola()
+{
+    zero_floats(bass.ring, kBassBufSize);
+    zero_floats(bass.lp_ring, kBassLpSize);
+    bass.wr = 0u;
+    bass.lp_wr = 0u;
+    bass.lp_cnt = 0u;
+    bass.xf_pos = 0u;
+    bass.lp_state = 0.0f;
+    bass.lp_acc = 0.0f;
+    bass.lag = 64.0f;
+    bass.lag2 = 64.0f;
+    bass.in_xfade = false;
+    bass.warm = false;
+    bass.env_fast = 0.0f;
+    bass.env_slow = 0.0f;
+    bass.hpf_z1 = bass.hpf_z2 = 0.0f;
+    bass.pres_z1 = bass.pres_z2 = 0.0f;
 }
 
 void DropDsp::reset()
@@ -566,6 +632,7 @@ void DropDsp::reset()
 
     reset_band_full<true>();
     reset_band_full<false>();
+    reset_bass_wsola();
 }
 
 void DropDsp::reset_for_mode_switch()
@@ -582,6 +649,7 @@ void DropDsp::reset_for_mode_switch()
 
     reset_band_fast<true>();
     reset_band_fast<false>();
+    reset_bass_wsola();
 }
 
 void DropDsp::set_param(uint32_t index, float value)
@@ -603,6 +671,7 @@ void DropDsp::set_param(uint32_t index, float value)
         }
         case P_CLARITY:
             clarity_pct = clampf(value, 0.0f, 100.0f);
+            update_bass_clarity_coeff();
             break;
         case P_ATTACK:
             attack_pct = clampf(value, 0.0f, 100.0f);
@@ -1339,10 +1408,189 @@ void DropDsp::process_mode(const float *in, float *out, uint32_t frames)
     }
 }
 
+ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_lag) const
+{
+    constexpr uint32_t kWinLp = 64u; // 64 * 8 = 512 samples (10.7 ms)
+    const uint32_t min_j_lp = 25u;   // 200 samples (~240 Hz max fundamental)
+    const uint32_t d_int = static_cast<uint32_t>(cur_lag);
+    const uint32_t max_j_lp = static_cast<uint32_t>((cur_lag - 96.0f) * (1.0f / static_cast<float>(kBassDecim)));
+    const uint32_t max_j_48k = static_cast<uint32_t>(cur_lag - 96.0f);
+    if (max_j_lp <= min_j_lp + 2u) return max_j_48k;
+
+    const uint32_t lag_lp = d_int / kBassDecim;
+    const uint32_t p1_lp = (bass.lp_wr + kBassLpSize - (lag_lp & kBassLpMask)) & kBassLpMask;
+    float tmpl[kWinLp];
+    float t_en = 0.0f;
+    for (uint32_t k = 0u; k < kWinLp; ++k) {
+        const float v = bass.lp_ring[(p1_lp + kBassLpSize - kWinLp + 1u + k) & kBassLpMask];
+        tmpl[k] = v;
+        t_en += v * v;
+    }
+    if (t_en < 1e-8f) {
+        return max_j_48k; // Silence: skip correlation loop deterministically
+    }
+
+    uint32_t best_j_lp = min_j_lp;
+    float best_score = -1e20f;
+    const float inv_j_span = 0.025f / static_cast<float>(max_j_lp - min_j_lp);
+    for (uint32_t j_lp = min_j_lp; j_lp <= max_j_lp; ++j_lp) {
+        const uint32_t p2_lp = (p1_lp + j_lp) & kBassLpMask;
+        float dot = 0.0f;
+        float c_en = 1e-9f;
+        for (uint32_t k = 0u; k < kWinLp; ++k) {
+            const float v = bass.lp_ring[(p2_lp + kBassLpSize - kWinLp + 1u + k) & kBassLpMask];
+            dot += tmpl[k] * v;
+            c_en += v * v;
+        }
+        // Signed square normalized correlation avoids sqrtf; mild bias prefers larger period multiples to reduce splice rate
+        const float raw_score = (dot >= 0.0f) ? ((dot * dot) / c_en) : -((dot * dot) / c_en);
+        const float score = (raw_score > 0.0f) ? (raw_score * (1.0f + inv_j_span * static_cast<float>(j_lp - min_j_lp))) : raw_score;
+        if (score > best_score) {
+            best_score = score;
+            best_j_lp = j_lp;
+        }
+    }
+
+    // 48 kHz +/- 6 sample fine alignment
+    const int32_t center_j = static_cast<int32_t>(best_j_lp * kBassDecim);
+    const int32_t min_j = 180;
+    const int32_t max_j = static_cast<int32_t>(max_j_48k);
+    int32_t best_j = (center_j < min_j) ? min_j : ((center_j > max_j) ? max_j : center_j);
+    float best_fine = -1e20f;
+    constexpr uint32_t kFineWin = 64u;
+    float fine_tmpl[kFineWin];
+    for (uint32_t k = 0u; k < kFineWin; ++k) {
+        fine_tmpl[k] = bass.ring[(pos1_abs + kBassBufSize - kFineWin + 1u + k) & kBassBufMask];
+    }
+    for (int32_t off = -6; off <= 6; ++off) {
+        const int32_t j = center_j + off;
+        if (j < min_j || j > max_j) continue;
+        const uint32_t p2 = pos1_abs + static_cast<uint32_t>(j);
+        float dot = 0.0f;
+        float c_en = 1e-9f;
+        for (uint32_t k = 0u; k < kFineWin; ++k) {
+            const float vc = bass.ring[(p2 + kBassBufSize - kFineWin + 1u + k) & kBassBufMask];
+            dot += fine_tmpl[k] * vc;
+            c_en += vc * vc;
+        }
+        const float score = (dot >= 0.0f) ? ((dot * dot) / c_en) : -((dot * dot) / c_en);
+        if (score > best_fine) {
+            best_fine = score;
+            best_j = j;
+        }
+    }
+    return static_cast<uint32_t>(best_j);
+}
+
+ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32_t frames)
+{
+    const float alpha = kDropAlpha[drop_step < DROP_COUNT ? drop_step : DROP_M3];
+    const float lag_inc = 1.0f - alpha;
+    const bool mix_dry = (drop_step == DROP_OD);
+    const bool hold_attack = (attack_pct > 10.0f);
+    const uint32_t dry_comp_delay = 768u;
+    constexpr uint32_t dry_mask = kMaxDryCap - 1u;
+
+    // Integer/fractional lag separation prevents float32 ULP quantization after >2^24 samples (~5.8 min runtime)
+    auto read_cubic_lag = [&](float cur_lag) -> float {
+        if (cur_lag <= 0.0f) return 0.0f;
+        const uint32_t d_int = static_cast<uint32_t>(cur_lag);
+        if (!bass.warm && bass.wr <= d_int + 1u) return 0.0f;
+        const float d_frac = cur_lag - static_cast<float>(d_int);
+        const uint32_t i1 = (bass.wr + kBassBufSize - ((d_int + 1u) & kBassBufMask)) & kBassBufMask;
+        const float t = 1.0f - d_frac;
+        const float y0 = bass.ring[(i1 + kBassBufSize - 1u) & kBassBufMask];
+        const float y1 = bass.ring[i1];
+        const float y2 = bass.ring[(i1 + 1u) & kBassBufMask];
+        const float y3 = bass.ring[(i1 + 2u) & kBassBufMask];
+        const float c0 = y1;
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * t + c2) * t + c1) * t + c0;
+    };
+
+    for (uint32_t i = 0u; i < frames; ++i) {
+        float x = in[i];
+        if (!(x == x) || absf(x) > 1e6f) x = 0.0f;
+
+        dry_ring[dry_wr] = x;
+        const float x_delayed = dry_ring[(dry_wr + kMaxDryCap - dry_comp_delay) & dry_mask];
+        dry_wr = (dry_wr + 1u) & dry_mask;
+
+        const float bp_tgt = bypassed ? 0.0f : 1.0f;
+        if (bypass_fade < bp_tgt) {
+            bypass_fade += bypass_fade_step;
+            if (bypass_fade > bp_tgt) bypass_fade = bp_tgt;
+        } else if (bypass_fade > bp_tgt) {
+            bypass_fade -= bypass_fade_step;
+            if (bypass_fade < bp_tgt) bypass_fade = bp_tgt;
+        }
+
+        // 15 Hz HPF preserves E1/B0 fundamentals while blocking sub-10 Hz DC/rumble
+        const float x_hp = step_biquad(x, bass_hpf_15, bass.hpf_z1, bass.hpf_z2);
+        bass.ring[bass.wr & kBassBufMask] = x_hp;
+
+        // Track pick attack envelope to avoid splicing across initial note transients
+        const float ax = absf(x_hp);
+        bass.env_fast += (ax - bass.env_fast) * (ax > bass.env_fast ? 0.015f : 0.0008f);
+        bass.env_slow += (ax - bass.env_slow) * 0.0005f;
+
+        // 8x decimated low-pass stream for low-CPU WSOLA correlation
+        bass.lp_state += bass_lp_coeff * (x_hp - bass.lp_state);
+        bass.lp_acc += bass.lp_state;
+        bass.lp_cnt++;
+        if (bass.lp_cnt >= kBassDecim) {
+            bass.lp_ring[bass.lp_wr & kBassLpMask] = bass.lp_acc * (1.0f / static_cast<float>(kBassDecim));
+            bass.lp_wr++;
+            bass.lp_acc = 0.0f;
+            bass.lp_cnt = 0u;
+        }
+
+        float wet = 0.0f;
+        if (!bass.in_xfade) {
+            wet = read_cubic_lag(bass.lag);
+            bass.lag += lag_inc;
+            const bool transient_rising = hold_attack && (bass.env_fast > bass.env_slow * 1.55f) && (bass.env_fast > 0.02f);
+            const bool want_splice = (bass.lag >= 1850.0f && !transient_rising) || (bass.lag >= 2200.0f);
+            if (want_splice && (bass.warm || bass.wr > 2400u)) {
+                const uint32_t d_int = static_cast<uint32_t>(bass.lag);
+                const uint32_t pos1_abs = bass.wr - d_int;
+                const uint32_t best_j = bass_find_best_jump(pos1_abs, bass.lag);
+                bass.lag2 = bass.lag - static_cast<float>(best_j);
+                bass.in_xfade = true;
+                bass.xf_pos = 0u;
+            }
+        } else {
+            const float w = bass_fade_lut[bass.xf_pos < kBassFadeLen ? bass.xf_pos : (kBassFadeLen - 1u)];
+            wet = read_cubic_lag(bass.lag) * (1.0f - w) + read_cubic_lag(bass.lag2) * w;
+            bass.lag += lag_inc;
+            bass.lag2 += lag_inc;
+            bass.xf_pos++;
+            if (bass.xf_pos >= kBassFadeLen) {
+                bass.lag = bass.lag2;
+                bass.in_xfade = false;
+            }
+        }
+        bass.wr++;
+        if (!bass.warm && bass.wr >= kBassBufSize) {
+            bass.warm = true;
+        }
+
+        // Pure WSOLA output + optional CLARITY presence shelf (flat at default 65%)
+        wet = step_biquad(wet, bass_pres_coeff, bass.pres_z1, bass.pres_z2);
+
+        const float active_out = mix_dry ? (0.58f * x_delayed + 0.68f * wet) : wet;
+        float y = x * (1.0f - bypass_fade) + active_out * bypass_fade;
+        if (!(y == y) || absf(y) > 4.0f) y = 0.0f;
+        out[i] = y;
+    }
+}
+
 void DropDsp::process(const float *in, float *out, uint32_t frames)
 {
     if (inst_mode == MODE_BASS) {
-        process_mode<true>(in, out, frames);
+        process_bass_wsola(in, out, frames);
     } else {
         process_mode<false>(in, out, frames);
     }

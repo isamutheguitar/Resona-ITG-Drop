@@ -1,4 +1,4 @@
-# ITG DROP (`v0.7.1`)
+# ITG DROP (`v0.8.0`)
 
 <p align="left">
   <img src="box/images/cover.jpg" alt="ITG DROP Cover" width="180" />
@@ -6,31 +6,32 @@
   <img src="box/images/screen_bass.png" alt="ITG DROP Box App (BASS)" width="334" />
 </p>
 
-Polyphonic drop-tuning pitch shifter Sound Module (`dsp/`) and dedicated pedal Box App (`box/`) for the **LIVTRA Resona Box** (`riscv-none-elf`, 48 kHz / 64-frame blocks, C++17).
+Polyphonic & bass drop-tuning pitch shifter Sound Module (`dsp/`) and dedicated pedal Box App (`box/`) for the **LIVTRA Resona Box** (`riscv-none-elf`, 48 kHz / 64-frame blocks, C++17).
 
-## Release `v0.7.1` Highlights
+> **v0.8.0 One-Line Summary**: Replaced Bass mode with a full-band 48 kHz pitch-synchronized WSOLA engine with integer/fractional lag separation and flat low-end response, eliminating upper dissonant ghost tones and extended-runtime high-frequency crackle while cutting Bass CPU load to ~4.8%.
 
-- **C++17 Hybrid Dual-Band MR-STFT Architecture (`dsp/`, `org.itg.drop-dsp` `0.7.1`)**:
-  - **Root-Cause Transient Fix**: Eliminates the subtle "short-delay / temporal smear" double-attack (`+8 ms` post-attack dip followed by `+20–32 ms` secondary bloom, `dip_bloom: 0.35 → 0.05`) caused by full-band `N = 4096` (`85.3 ms`) window centroid lag and broadband pick phase scattering.
-  - **LF Band (`< 375 Hz`, `24 kHz` via 23-tap Blackman-Harris Halfband FIR, `N = 2048, H = 64, M = 256`, `11.72 Hz/bin`)**: Retains full `N = 4096`-equivalent bin resolution below `375 Hz`, preserving polyphonic low-end chord clarity (`Epow 38.33 dB`, `Emin 35.93 dB`, `Amaj 40.09 dB`) and sub-50 Hz bass fundamentals (`B0 = 30.87 Hz → 26.00 Hz`, `E1 = 41.20 Hz → 34.75 Hz`).
-  - **HF Band (`>= 375 Hz`, `48 kHz` native, `N = 2048, H = 128, M = 512`, `Hann r = 1792`, `23.44 Hz/bin`)**: Shortens transient response across `0.375–12.00 kHz` (`GUITAR`) / `0.375–7.97 kHz` (`BASS`), delivering crisp pick onsets, **`+5.1 dB`** cleaner high-register chord separation (`G4–G5: 29.90 → 35.03 dB`), and cleaner aliasing floors (`-59.4 to -65.4 dB` hardware ASR).
-  - **Unified `N = 2048` Radix-`(4,4,4,4,4)` Core & Exact Sample Alignment**: Shares FFT workspace and twiddle/window tables cleanly between bands (`state_size = 102,044 B`, `fast_bytes = 160,384 B`, `-4.6 KB` vs `v0.7.0`), aligns `LF`/`HF`/`O+D` dry compensation to **exact `597` samples (`12.44 ms @ 48 kHz`)**, operates sample-by-sample with bit-exact block-size invariance (`64 / 17 / 1` frames), and cuts live Box App CPU load from **`61.4%` (`75.9%` peak) → `46.7%–50.1%` (`52.3%–52.4%` peak)**.
-  - **Verified Hardware Analyzer Loopback (`GUITAR`, `[Realistic Guitar Mode]`)**:
-    - `-1` st: **`ASR Score = -63.48 dB`** (`v0.7.0` `-58.22 dB`, **`+5.26 dB` improvement**), `RTL = 15.42 ms (740 samples)`
-    - `-3` st: **`ASR Score = -59.39 dB`**, `RTL = 14.92 ms (716 samples)`
-    - `-5` st: **`ASR Score = -65.41 dB`**, `RTL = 16.60 ms (797 samples)`
-- **Dedicated Box App (`box/`, `org.itg.drop-box` `0.7.1`)**:
-  - Updated dependency & manifest metadata to `0.7.1` (retaining automatic fallback to other installed `org.itg.drop-dsp` versions), 550 ms upper-knob long-press **`GUITAR ↔ BASS`** toggle, cyan/amber header mode badges, crimson active LED, `CLARITY`/`ATTACK` rings, `LATCH`/`MOMENT` bypass, ITG boot splash, persistent `DRP1` store, and MIDI PC/CC control.
+## Release `v0.8.0` Highlights
+
+- **Dedicated Full-Band `48 kHz` Pitch-Synchronized WSOLA for `BASS` Mode (`dsp/`, `org.itg.drop-dsp` `0.8.0`)**:
+  - **Root-Cause Bass Clarity & Punch Fix**: Replaces `v0.7.1` `24 kHz` LF phase-vocoder STFT (`N = 2048, M = 256`) in `MODE_BASS` with `process_bass_wsola()`, eliminating non-harmonic upper ghost overtones on `E1` (`41.20 Hz`) / `B0` (`30.87 Hz`) while retaining natural low-end body (`15 Hz` 2nd-order Butterworth HPF, no artificial low-shelf boost).
+  - **Extended-Runtime `float32` ULP Quantization Fix**: Separates integer delay (`d_int`) and fractional residual (`d_frac`) in `read_cubic_lag()`, eliminating `float32` 24-bit mantissa quantization crackle ("5–12 kHz ticking") after continuous play beyond `2^24` samples (`~5.8` min @ `48 kHz`). Tested past `20.6M` samples (`5–12 kHz = -101.53 dB`, non-harmonic bands `<= -75.19 dB`).
+  - **Two-Stage Pitch-Sync Search & Splice Control (`bass_find_best_jump`)**: Searches an `8x` decimated (`6 kHz`, `550 Hz` LP pre-filtered) ring over `[200 .. cur_lag - 96]` @ `48 kHz` with `+2.5%` larger-period bias, refines at `48 kHz ±6` samples, and applies a `768`-sample (`16 ms`) Hann crossfade with `ATTACK`-gated transient splice hold (`attack_pct > 10%`) and optional `2.2 kHz` `CLARITY` high-shelf (`0 dB` flat at default `65%`).
+  - **Compact Binary & Low Bass CPU**: Dropping duplicated `IsBass = true` MR-STFT instantiations shrinks `.rpk` size (`50,640 B → 38,196 B`, `code_bytes: 37,596 B`, `state_size: 123,652 B`), running Bass WSOLA on hardware (`firmware 1.04`) at **`4.8%` avg / `28.1%` peak CPU** with `0` faults.
+- **`GUITAR` Mode Retained Untouched (`process_mode<false>()`)**:
+  - Keeps the `v0.7.1` Hybrid Dual-Band MR-STFT (`LF < 375 Hz @ 24 kHz N=2048, Tukey r=1536` + `HF >= 375 Hz @ 48 kHz N=2048, Hann r=1792`, exact `597`-sample / `12.44 ms` latency, `dip_bloom: 0.05`, hardware ASR `-59.4 to -65.4 dB`).
+- **Dedicated Box App (`box/`, `org.itg.drop-box` `0.8.0`)**:
+  - Updated dependency & controller manifest (`box/resona.project.json`, `box/src/app.cpp`, `box/controller/manifest.json`) to `0.8.0` (keeping automatic fallback to other installed `org.itg.drop-dsp` versions), `550 ms` upper-knob long-press **`GUITAR ↔ BASS`** toggle, cyan/amber header mode badges, crimson active LED, `CLARITY`/`ATTACK` rings, `LATCH`/`MOMENT` bypass, ITG boot splash, persistent `DRP1` store, and MIDI PC/CC control.
 - **Algorithm Specifications**:
-  - [`ITG_DROP_Algorithm_Specification_v0.7.1.md`](dsp/ITG_DROP_Algorithm_Specification_v0.7.1.md) (dual-band transient fix, memory/CPU telemetry, and Analyzer loopback results)
+  - [`ITG_DROP_Algorithm_Specification_v0.8.0.md`](dsp/ITG_DROP_Algorithm_Specification_v0.8.0.md) (Bass 48 kHz WSOLA engine, ULP lag fix, stress tests, and device telemetry)
+  - [`ITG_DROP_Algorithm_Specification_v0.7.1.md`](dsp/ITG_DROP_Algorithm_Specification_v0.7.1.md) (`v0.7.1` dual-band transient fix & Guitar Analyzer loopback results)
   - [`ITG_DROP_Algorithm_Specification_v0.7.0.md`](dsp/ITG_DROP_Algorithm_Specification_v0.7.0.md) (`v0.7.0` baseline specification)
 
 ## Repository Layout
 
 | Path | Description | Version |
 | --- | --- | --- |
-| [`dsp/`](dsp/) | Sound Module (`org.itg.drop-dsp`) C++ source, UI, pack manifest, and spec | `0.7.1` |
-| [`box/`](box/) | Dedicated Box App (`org.itg.drop-box`) C++ source, boot splash, and controller UI | `0.7.1` |
+| [`dsp/`](dsp/) | Sound Module (`org.itg.drop-dsp`) C++ source, UI, pack manifest, and spec | `0.8.0` |
+| [`box/`](box/) | Dedicated Box App (`org.itg.drop-box`) C++ source, boot splash, and controller UI | `0.8.0` |
 | [`LICENSE`](LICENSE) | GNU General Public License v3.0 (`GPL-3.0-or-later`) | — |
 
 ## Build & Verify (from source)
