@@ -13,10 +13,10 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.hpp: v0.8.0 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter.
+// DropDsp.hpp: v0.8.1 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter.
 //   Architecture:
 //   - GUITAR mode: Dual-Band MR-STFT (LF < 375 Hz @ 24 kHz N=2048 + HF >= 375 Hz @ 48 kHz N=2048, 597 samp / 12.44 ms)
-//   - BASS mode: Full-band 48 kHz pitch-synchronized WSOLA (15 Hz HPF, 6 kHz + 48 kHz correlation, 16 ms Hann xfade, int+frac Hermite)
+//   - BASS mode: Full-band 48 kHz pitch-synchronized WSOLA (15 Hz HPF, early 1-period lock, 128-samp idle hold, 8 ms Hann xfade, int+frac Hermite)
 //   - Static memory layout (no dynamic allocation), 129x8 Blackman-Sinc LUT, 32-band Bark formant / CLARITY shelf.
 #ifndef DROP_DSP_HPP
 #define DROP_DSP_HPP
@@ -171,14 +171,15 @@ private:
     void process_bass_wsola(const float *in, float *out, uint32_t frames);
     void reset_bass_wsola();
     void update_bass_clarity_coeff();
-    uint32_t bass_find_best_jump(uint32_t pos1_abs, float cur_lag) const;
+    uint32_t bass_find_best_jump(uint32_t pos1_abs, float cur_lag, bool force, bool &corr_ok) const;
 
     static constexpr uint32_t kBassBufSize = 4096u;
     static constexpr uint32_t kBassBufMask = kBassBufSize - 1u;
     static constexpr uint32_t kBassDecim = 8u;                       // 48 kHz -> 6 kHz
     static constexpr uint32_t kBassLpSize = kBassBufSize / kBassDecim; // 512
     static constexpr uint32_t kBassLpMask = kBassLpSize - 1u;
-    static constexpr uint32_t kBassFadeLen = 768u;                   // 16 ms Hann crossfade @ 48 kHz
+    static constexpr uint32_t kBassFadeLen = 384u;                   // 8 ms Hann crossfade @ 48 kHz
+    static constexpr float kBassIdleLag = 128.0f;                    // 2.67 ms idle/attack lag @ 48 kHz
 
     struct BassWsolaState {
         float ring[kBassBufSize];
@@ -187,6 +188,8 @@ private:
         uint32_t lp_wr;
         uint32_t lp_cnt;
         uint32_t xf_pos;
+        uint32_t cooldown;
+        uint32_t silent_cnt;
         float lp_state;
         float lp_acc;
         float lag;

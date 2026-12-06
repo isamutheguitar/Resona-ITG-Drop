@@ -17,7 +17,7 @@
   ],
   "target": {
     "appId": "org.itg.drop-box",
-    "appVersion": "0.8.0",
+    "appVersion": "0.8.1",
     "protocolVersion": 1
   },
   "version": 1

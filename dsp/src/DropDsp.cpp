@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.cpp: v0.8.0 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Guitar Dual-Band MR-STFT + Bass WSOLA).
+// DropDsp.cpp: v0.8.1 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Guitar Dual-Band MR-STFT + Bass Low-Latency WSOLA).
 #include "DropDsp.hpp"
 #include <resona/math.h>
 
@@ -597,10 +597,12 @@ void DropDsp::reset_bass_wsola()
     bass.lp_wr = 0u;
     bass.lp_cnt = 0u;
     bass.xf_pos = 0u;
+    bass.cooldown = 0u;
+    bass.silent_cnt = 2400u;
     bass.lp_state = 0.0f;
     bass.lp_acc = 0.0f;
-    bass.lag = 64.0f;
-    bass.lag2 = 64.0f;
+    bass.lag = kBassIdleLag;
+    bass.lag2 = kBassIdleLag;
     bass.in_xfade = false;
     bass.warm = false;
     bass.env_fast = 0.0f;
@@ -1408,14 +1410,21 @@ void DropDsp::process_mode(const float *in, float *out, uint32_t frames)
     }
 }
 
-ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_lag) const
+ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_lag, bool force, bool &corr_ok) const
 {
-    constexpr uint32_t kWinLp = 64u; // 64 * 8 = 512 samples (10.7 ms)
+    constexpr uint32_t kWinLp = 96u; // 96 * 8 = 768 samples (16.0 ms) prevents B0/E1 half-period lock
     const uint32_t min_j_lp = 25u;   // 200 samples (~240 Hz max fundamental)
     const uint32_t d_int = static_cast<uint32_t>(cur_lag);
-    const uint32_t max_j_lp = static_cast<uint32_t>((cur_lag - 96.0f) * (1.0f / static_cast<float>(kBassDecim)));
-    const uint32_t max_j_48k = static_cast<uint32_t>(cur_lag - 96.0f);
-    if (max_j_lp <= min_j_lp + 2u) return max_j_48k;
+    if (cur_lag <= 32.0f) {
+        corr_ok = false;
+        return 0u;
+    }
+    const uint32_t max_j_48k = static_cast<uint32_t>(cur_lag - 24.0f);
+    const uint32_t max_j_lp = max_j_48k / kBassDecim;
+    if (max_j_lp <= min_j_lp + 2u) {
+        corr_ok = false;
+        return force ? max_j_48k : 0u;
+    }
 
     const uint32_t lag_lp = d_int / kBassDecim;
     const uint32_t p1_lp = (bass.lp_wr + kBassLpSize - (lag_lp & kBassLpMask)) & kBassLpMask;
@@ -1427,12 +1436,13 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
         t_en += v * v;
     }
     if (t_en < 1e-8f) {
-        return max_j_48k; // Silence: skip correlation loop deterministically
+        corr_ok = true;
+        return (cur_lag > kBassIdleLag + 16.0f) ? static_cast<uint32_t>(cur_lag - kBassIdleLag) : 0u;
     }
 
+    // Unbiased search lets the earliest clean 1*T match reset lag immediately back near ~24 samples
     uint32_t best_j_lp = min_j_lp;
     float best_score = -1e20f;
-    const float inv_j_span = 0.025f / static_cast<float>(max_j_lp - min_j_lp);
     for (uint32_t j_lp = min_j_lp; j_lp <= max_j_lp; ++j_lp) {
         const uint32_t p2_lp = (p1_lp + j_lp) & kBassLpMask;
         float dot = 0.0f;
@@ -1442,16 +1452,19 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
             dot += tmpl[k] * v;
             c_en += v * v;
         }
-        // Signed square normalized correlation avoids sqrtf; mild bias prefers larger period multiples to reduce splice rate
-        const float raw_score = (dot >= 0.0f) ? ((dot * dot) / c_en) : -((dot * dot) / c_en);
-        const float score = (raw_score > 0.0f) ? (raw_score * (1.0f + inv_j_span * static_cast<float>(j_lp - min_j_lp))) : raw_score;
+        const float score = (dot >= 0.0f) ? ((dot * dot) / c_en) : -((dot * dot) / c_en);
         if (score > best_score) {
             best_score = score;
             best_j_lp = j_lp;
         }
     }
+    // 0.93^2 = 0.8649 (sqrtf-free cosine check on 16 ms LP template)
+    if (!force && best_score < (0.8649f * t_en)) {
+        corr_ok = false;
+        return 0u;
+    }
 
-    // 48 kHz +/- 6 sample fine alignment
+    // 48 kHz +/- 8 sample fine alignment
     const int32_t center_j = static_cast<int32_t>(best_j_lp * kBassDecim);
     const int32_t min_j = 180;
     const int32_t max_j = static_cast<int32_t>(max_j_48k);
@@ -1462,7 +1475,7 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
     for (uint32_t k = 0u; k < kFineWin; ++k) {
         fine_tmpl[k] = bass.ring[(pos1_abs + kBassBufSize - kFineWin + 1u + k) & kBassBufMask];
     }
-    for (int32_t off = -6; off <= 6; ++off) {
+    for (int32_t off = -8; off <= 8; ++off) {
         const int32_t j = center_j + off;
         if (j < min_j || j > max_j) continue;
         const uint32_t p2 = pos1_abs + static_cast<uint32_t>(j);
@@ -1479,6 +1492,21 @@ ITG_HOT_OPT uint32_t DropDsp::bass_find_best_jump(uint32_t pos1_abs, float cur_l
             best_j = j;
         }
     }
+
+    // Verify 48 kHz waveform lock over 384 samples (8.0 ms) without sqrtf (0.90^2 = 0.81)
+    constexpr uint32_t kVerWin = 384u;
+    const uint32_t p2_ver = pos1_abs + static_cast<uint32_t>(best_j);
+    float vdot = 0.0f;
+    float ven1 = 1e-9f;
+    float ven2 = 1e-9f;
+    for (uint32_t k = 0u; k < kVerWin; ++k) {
+        const float a1 = bass.ring[(pos1_abs + kBassBufSize - kVerWin + 1u + k) & kBassBufMask];
+        const float a2 = bass.ring[(p2_ver + kBassBufSize - kVerWin + 1u + k) & kBassBufMask];
+        vdot += a1 * a2;
+        ven1 += a1 * a1;
+        ven2 += a2 * a2;
+    }
+    corr_ok = (vdot > 0.0f) && ((vdot * vdot) >= (0.81f * ven1 * ven2));
     return static_cast<uint32_t>(best_j);
 }
 
@@ -1488,7 +1516,7 @@ ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32
     const float lag_inc = 1.0f - alpha;
     const bool mix_dry = (drop_step == DROP_OD);
     const bool hold_attack = (attack_pct > 10.0f);
-    const uint32_t dry_comp_delay = 768u;
+    const uint32_t dry_comp_delay = 597u;
     constexpr uint32_t dry_mask = kMaxDryCap - 1u;
 
     // Integer/fractional lag separation prevents float32 ULP quantization after >2^24 samples (~5.8 min runtime)
@@ -1531,10 +1559,15 @@ ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32
         const float x_hp = step_biquad(x, bass_hpf_15, bass.hpf_z1, bass.hpf_z2);
         bass.ring[bass.wr & kBassBufMask] = x_hp;
 
-        // Track pick attack envelope to avoid splicing across initial note transients
+        // Track pick attack vs peak sustain envelope cleanly (env_slow tracks env_fast so ratio -> 1.0 in sustain)
         const float ax = absf(x_hp);
         bass.env_fast += (ax - bass.env_fast) * (ax > bass.env_fast ? 0.015f : 0.0008f);
-        bass.env_slow += (ax - bass.env_slow) * 0.0005f;
+        bass.env_slow += (bass.env_fast - bass.env_slow) * 0.0004f;
+        if (bass.env_fast < 0.0003f) {
+            if (bass.silent_cnt < 10000u) bass.silent_cnt++;
+        } else {
+            bass.silent_cnt = 0u;
+        }
 
         // 8x decimated low-pass stream for low-CPU WSOLA correlation
         bass.lp_state += bass_lp_coeff * (x_hp - bass.lp_state);
@@ -1550,16 +1583,33 @@ ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32
         float wet = 0.0f;
         if (!bass.in_xfade) {
             wet = read_cubic_lag(bass.lag);
-            bass.lag += lag_inc;
-            const bool transient_rising = hold_attack && (bass.env_fast > bass.env_slow * 1.55f) && (bass.env_fast > 0.02f);
-            const bool want_splice = (bass.lag >= 1850.0f && !transient_rising) || (bass.lag >= 2200.0f);
-            if (want_splice && (bass.warm || bass.wr > 2400u)) {
-                const uint32_t d_int = static_cast<uint32_t>(bass.lag);
-                const uint32_t pos1_abs = bass.wr - d_int;
-                const uint32_t best_j = bass_find_best_jump(pos1_abs, bass.lag);
-                bass.lag2 = bass.lag - static_cast<float>(best_j);
+            // Hold lag steady at kBassIdleLag during sustained silence so phrase attacks & impulses start at ~3 ms DSP delay
+            if (!(bass.silent_cnt > 2400u && bass.lag >= kBassIdleLag - 2.0f && bass.lag <= kBassIdleLag + 2.0f)) {
+                bass.lag += lag_inc;
+            }
+            if (bass.cooldown > 0u) bass.cooldown--;
+
+            const bool transient_rising = hold_attack && (bass.env_fast > bass.env_slow * 1.45f) && (bass.env_fast > 0.02f);
+            if (bass.silent_cnt > 1440u && bass.lag > kBassIdleLag + 16.0f && (bass.warm || bass.wr > 400u)) {
+                bass.lag2 = kBassIdleLag;
                 bass.in_xfade = true;
                 bass.xf_pos = 0u;
+            } else if ((bass.warm || bass.wr > 450u) && bass.cooldown == 0u) {
+                const bool force_splice = (bass.lag >= 1600.0f);
+                const bool check_now = (bass.lag >= 384.0f && !transient_rising && ((bass.wr & 7u) == 0u)) || force_splice;
+                if (check_now) {
+                    const uint32_t d_int = static_cast<uint32_t>(bass.lag);
+                    const uint32_t pos1_abs = bass.wr - d_int;
+                    bool corr_ok = false;
+                    const uint32_t best_j = bass_find_best_jump(pos1_abs, bass.lag, force_splice, corr_ok);
+                    if (best_j > 0u && (corr_ok || force_splice)) {
+                        bass.lag2 = bass.lag - static_cast<float>(best_j);
+                        bass.in_xfade = true;
+                        bass.xf_pos = 0u;
+                    } else {
+                        bass.cooldown = 16u;
+                    }
+                }
             }
         } else {
             const float w = bass_fade_lut[bass.xf_pos < kBassFadeLen ? bass.xf_pos : (kBassFadeLen - 1u)];
@@ -1570,6 +1620,7 @@ ITG_HOT_OPT void DropDsp::process_bass_wsola(const float *in, float *out, uint32
             if (bass.xf_pos >= kBassFadeLen) {
                 bass.lag = bass.lag2;
                 bass.in_xfade = false;
+                bass.cooldown = 64u;
             }
         }
         bass.wr++;
