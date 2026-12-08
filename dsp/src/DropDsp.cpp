@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.cpp: v0.8.2 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Guitar Dual-Band MR-STFT + Bass Low-CPU/Latency WSOLA).
+// DropDsp.cpp: v0.8.3 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Dual-Band MR-STFT SMOOTH + Low-CPU/Latency WSOLA TIGHT).
 #include "DropDsp.hpp"
 #include <resona/math.h>
 

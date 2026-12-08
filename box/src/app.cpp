@@ -39,7 +39,7 @@ namespace {
 static constexpr uint32_t kStoreMagic = 0x44525031u;  // 'DRP1'
 static constexpr uint16_t kStoreVersion = 1u;
 static constexpr const char *kPackId = "org.itg.drop-dsp";
-static constexpr const char *kPackVersion = "0.8.2";
+static constexpr const char *kPackVersion = "0.8.3";
 static constexpr uint32_t kTimerSelLongId = 1u;
 static constexpr uint32_t kSelLongMs = 550u;
 
@@ -547,7 +547,7 @@ void draw_screen(AppState &s)
     // Optional warning if DSP pack is missing on real hardware
     if (s.dsp_error != RESONA_OK && s.dsp_error != RESONA_ERR_UNSUPPORTED) {
         ui->rect(ui->ctx, 8, 158, 304, 12, COL_CRIMSON);
-        ui->text(ui->ctx, 14, 160, 1u, COL_WHITE, "INSTALL ITG DROP DSP (0.8.2)");
+        ui->text(ui->ctx, 14, 160, 1u, COL_WHITE, "INSTALL ITG DROP DSP (0.8.3)");
     }
 
     s.p->screen_present(0, 0, 320, 172);

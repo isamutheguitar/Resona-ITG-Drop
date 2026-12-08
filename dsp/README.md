@@ -9,21 +9,21 @@
 -->
 
 **Sound Module ID:** `org.itg.drop-dsp`  
-**Version:** `0.8.2` (Resona Platform ABI 2, 48 kHz Native, C++17 Hybrid Guitar MR-STFT + Bass Low-CPU/Latency WSOLA)  
+**Version:** `0.8.3` (Resona Platform ABI 2, 48 kHz Native, C++17 Hybrid MR-STFT + Low-CPU/Latency WSOLA)  
 **License:** GNU General Public License v3.0 (GPL-3.0, per Resona SDK 1.0.0)
 
 ![ITG DROP DSP screen](images/screen.png)
 
 A high-headroom 48 kHz native drop-tuning DSP engine for the LIVTRA Resona Box, engineered to down-tune guitar chords and bass grooves cleanly from `-1` to `-7` semitones, `-1 OCT` (`-12 st`), or `O+D` (Octave + Dry).  
 
-**What's new in `v0.8.2`**: Resolves `v0.8.1` Bass-mode single-block RISC-V CPU overruns via division-free stride-2 WSOLA correlation and `cooldown = 96/128` (`<= 1` probe per 64-frame block), running live on Resona Box in `BASS` mode at **`4.5%` avg / `14.9%` peak CPU** with **`0` faults**, **`~5.8–8.3 ms` impulse / `~14–17 ms` playing RTL**, ghost-free `E1`/`B0` low end (`<= -52 dB` ghost bands), and crackle-free extended runtime (`5–12 kHz = -101.45 dB`).
+**What's new in `v0.8.3`**: Renames the mode parameter labels from `GUITAR / BASS` to **`SMOOTH / TIGHT`** (centered in the DSP `MODE` tile and synced with `org.itg.drop-box`), building on the `v0.8.2` division-free WSOLA (`4.5%` avg / `14.9%` peak CPU, `0` faults, `~5.8–8.3 ms` impulse / `~14–17 ms` playing RTL, ghost-free `E1`/`B0` low end).
 
-## Dual-Engine Instrument Profiles (`GUITAR` / `BASS`)
+## Dual-Engine Voicing Modes (`SMOOTH` / `TIGHT`)
 
-- **`GUITAR` Mode (Hybrid Dual-Band MR-STFT, `597`-sample / `12.44 ms` latency)**:
+- **`SMOOTH` Mode (Hybrid Dual-Band MR-STFT, `597`-sample / `12.44 ms` latency)**:
   - **LF Band (`< 375 Hz`, `24 kHz` via 23-tap Halfband FIR, `N = 2048, H = 64, M = 256`, `11.72 Hz/bin`, `Tukey r = 1536`, `45 Hz` HPF)** — Preserves polyphonic low-end chord clarity (`Epow`, `Em`, `Amaj`).
   - **HF Band (`>= 375 Hz`, `48 kHz` native, `N = 2048, H = 128, M = 512`, `Hann r = 1792`, `23.44 Hz/bin`, `<= 12.00 kHz`)** — Eliminates transient double-attack smear (`dip_bloom: 0.05`) with `-59.4 to -65.4 dB` hardware ASR.
-- **`BASS` Mode (Full-Band `48 kHz` Low-CPU / Low-Latency WSOLA)**:
+- **`TIGHT` Mode (Full-Band `48 kHz` Low-CPU / Low-Latency WSOLA)**:
   - **Tight Playing Latency (`~14–17 ms` avg playing / `~5.8 ms` impulse RTL)** — Holds idle/attack lag at `128` samples (`2.67 ms`) and triggers unbiased earliest-`1*T` splices with an `8 ms` Hann crossfade.
   - **Pure Full-Band Shifting (`15 Hz` HPF, flat low end, zero low-shelf mud)** — Keeps `E1` / `B0` sub-bass punch natural with **zero** upper-pitch phase-vocoder ghost overtones (`<= -52 dB` ghost floor).
   - **Ultra-Low Device CPU (`4.5%` avg / `14.9%` peak)** — Division-free cross-multiply correlation search & single-probe-per-block cooldown prevent audio block overruns cleanly.
@@ -31,7 +31,7 @@ A high-headroom 48 kHz native drop-tuning DSP engine for the LIVTRA Resona Box, 
 
 ## Companion Box App
 
-- **ITG DROP** `0.8.2` (`org.itg.drop-box`) — Recommended dedicated Box App featuring ITG boot splash, 9-segment instrument arc gauge, large **`GUITAR`** (cyan) / **`BASS`** (amber) header badge toggled via **550 ms upper-knob long-press** (click-misfire protected), dual rotary rings (`CLARITY` & `ATTACK`), `LATCH` / `MOMENT` footswitch control, crimson RGB LED feedback, persistent `app_store` settings, and external MIDI automation.
+- **ITG DROP** `0.8.3` (`org.itg.drop-box`) — Recommended dedicated Box App featuring ITG boot splash, 9-segment instrument arc gauge, large **`SMOOTH`** (cyan) / **`TIGHT`** (amber) header badge toggled via **550 ms upper-knob long-press** (click-misfire protected), dual rotary rings (`CLARITY` & `ATTACK`), `LATCH` / `MOMENT` footswitch control, crimson RGB LED feedback, persistent `app_store` settings, and external MIDI automation.
 
 ## Encoder controls (standalone module UI)
 

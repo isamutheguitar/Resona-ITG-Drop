@@ -9,28 +9,28 @@
 -->
 
 **App ID:** `org.itg.drop-box`  
-**DSP Dependency:** `org.itg.drop-dsp` (`0.8.2`)  
-**Version:** `0.8.2` (Resona Platform API 1)  
+**DSP Dependency:** `org.itg.drop-dsp` (`0.8.3`)  
+**Version:** `0.8.3` (Resona Platform API 1)  
 **License:** GNU General Public License v3.0 (GPL-3.0, per Resona SDK 1.0.0)
 
-| GUITAR Mode | BASS Mode |
+| SMOOTH Mode | TIGHT Mode |
 | :---: | :---: |
-| ![ITG DROP Guitar Screen](images/screen.png) | ![ITG DROP Bass Screen](images/screen_bass.png) |
+| ![ITG DROP Smooth Screen](images/screen.png) | ![ITG DROP Tight Screen](images/screen_bass.png) |
 
-A dedicated drop-tuning pedal Box App for Resona Box built on **ITG DROP DSP `v0.8.2`** — pairing a **Hybrid Dual-Band 48 kHz Polyphonic MR-STFT** engine for `GUITAR` (`597`-sample / `12.44 ms` latency) with a **Low-CPU / Low-Latency Full-Band 48 kHz Pitch-Synchronized WSOLA** engine for `BASS` (`4.5%` avg / `14.9%` peak device CPU, `~5.8 ms` impulse / `~14–17 ms` playing RTL, clean `E1`/`B0` weight without ghost overtones or runtime crackle), wrapped in an ITG boot splash, 9-segment arc gauge, **`GUITAR` / `BASS`** header badge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED, and external MIDI control.
+A dedicated drop-tuning pedal Box App for Resona Box built on **ITG DROP DSP `v0.8.3`** — pairing a **Hybrid Dual-Band 48 kHz Polyphonic MR-STFT** engine (`SMOOTH`, `597`-sample / `12.44 ms` latency) with a **Low-CPU / Low-Latency Full-Band 48 kHz Pitch-Synchronized WSOLA** engine (`TIGHT`, `4.5%` avg / `14.9%` peak device CPU, `~5.8 ms` impulse / `~14–17 ms` playing RTL, clean sub-bass weight without ghost overtones or runtime crackle), wrapped in an ITG boot splash, 9-segment arc gauge, **`SMOOTH` / `TIGHT`** header badge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED, and external MIDI control.
 
 ## Included audio algorithm
 
-- **ITG DROP DSP** `0.8.2` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (falls back to any installed version of `org.itg.drop-dsp` if `0.8.2` is absent; otherwise prompts `INSTALL ITG DROP DSP (0.8.2)`).
+- **ITG DROP DSP** `0.8.3` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (falls back to any installed version of `org.itg.drop-dsp` if `0.8.3` is absent; otherwise prompts `INSTALL ITG DROP DSP (0.8.3)`).
 
-## Instrument Modes (`GUITAR` / `BASS`)
+## Voicing Modes (`SMOOTH` / `TIGHT`)
 
-Hold the **Upper Encoder (`SELECTOR`)** for **`550 ms`** to toggle between `GUITAR` and `BASS` mode at any time without releasing into a short-press click:
+Hold the **Upper Encoder (`SELECTOR`)** for **`550 ms`** to toggle between `SMOOTH` and `TIGHT` mode at any time without releasing into a short-press click:
 
 | Mode Badge | Engine Architecture | Optimized For | Header Color |
 | :--- | :--- | :--- | :--- |
-| **`GUITAR`** | Dual-Band MR-STFT (`N=2048`: LF `<375 Hz` @ `24 kHz`, `11.72 Hz/bin` + HF `>=375 Hz` @ `48 kHz`, `Hann r=1792`, `45 Hz` HPF, `597`-sample latency) | Polyphonic chord clarity (`Epow`, `Em`, `Amaj`) & crisp pick attacks (`-59 to -65 dB` hardware ASR) | Cyan (`#00C3EB`) |
-| **`BASS`** | Low-CPU / Low-Latency Full-Band `48 kHz` Pitch-Synchronized WSOLA (`15 Hz` HPF, `128`-sample idle/attack hold, division-free earliest-`1*T` correlation, `8 ms` Hann splice, ULP-safe Hermite read, flat low end) | Snappy feel (`~5.8 ms` impulse / `~14–17 ms` playing RTL) at `4.5%` avg / `14.9%` peak CPU, deep natural 4/5-string bass weight (`E1`, `B0`) and zero ghost overtones | Amber (`#FFB014`) |
+| **`SMOOTH`** | Dual-Band MR-STFT (`N=2048`: LF `<375 Hz` @ `24 kHz`, `11.72 Hz/bin` + HF `>=375 Hz` @ `48 kHz`, `Hann r=1792`, `45 Hz` HPF, `597`-sample latency) | Polyphonic chord clarity (`Epow`, `Em`, `Amaj`) & crisp pick attacks (`-59 to -65 dB` hardware ASR) | Cyan (`#00C3EB`) |
+| **`TIGHT`** | Low-CPU / Low-Latency Full-Band `48 kHz` Pitch-Synchronized WSOLA (`15 Hz` HPF, `128`-sample idle/attack hold, division-free earliest-`1*T` correlation, `8 ms` Hann splice, ULP-safe Hermite read, flat low end) | Snappy feel (`~5.8 ms` impulse / `~14–17 ms` playing RTL) at `4.5%` avg / `14.9%` peak CPU, heavy low-end & single-note riffs with zero ghost overtones | Amber (`#FFB014`) |
 
 - Switching modes clears DSP state via `reset_for_mode_switch()` cleanly with zero heap allocation.
 
