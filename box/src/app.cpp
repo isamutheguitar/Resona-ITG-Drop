@@ -420,7 +420,7 @@ void draw_screen(AppState &s)
     const uint16_t mode_fill = bp ? COL_CHARCOAL : mode_accent;
     const uint16_t mode_txt_col = bp ? COL_DIM : COL_BG;
     draw_rounded_pill(px, stride, 114, 2, 96, 22, 11, mode_fill, mode_accent, bp);
-    const char *mode_txt = is_bass ? "BASS" : "GUITAR";
+    const char *mode_txt = is_bass ? "TIGHT" : "SMOOTH";
     const int32_t mode_tw = static_cast<int32_t>(strlen(mode_txt)) * 12 - 2;
     const int32_t mode_tx = 114 + (96 - mode_tw) / 2;
     ui->text(ui->ctx, mode_tx, 6, 2u, mode_txt_col, mode_txt);

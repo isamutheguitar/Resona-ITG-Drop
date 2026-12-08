@@ -52,7 +52,7 @@ static const char *const kBypassChoices[2] = {"ACTIVE", "BYPASS"};
 static const char *const kDropChoices[DROP_COUNT] = {
     "-1", "-2", "-3", "-4", "-5", "-6", "-7", "OCT", "O+D"
 };
-static const char *const kModeChoices[MODE_COUNT] = {"GUITAR", "BASS"};
+static const char *const kModeChoices[MODE_COUNT] = {"SMOOTH", "TIGHT"};
 
 // Semitone drop amount for each of the 9 steps
 static constexpr int8_t kDropSemitones[DROP_COUNT] = {

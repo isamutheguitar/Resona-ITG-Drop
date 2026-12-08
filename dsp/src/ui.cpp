@@ -127,7 +127,7 @@ void screen_draw(const Screen &s, const resona_ui *ui)
             ui->text(ui->ctx, x + 18, 134, 1u, accent, kDropChoices[st]);
         } else if (i == P_MODE) {
             const int md = (s.values[i] >= 0.5f) ? 1 : 0;
-            ui->text(ui->ctx, x + (md ? 16 : 10), 134, 1u, accent, kModeChoices[md]);
+            ui->text(ui->ctx, x + (md ? 13 : 10), 134, 1u, accent, kModeChoices[md]);
         } else {
             char buf[8];
             const int iv = static_cast<int>(s.values[i] + 0.5f);

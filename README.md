@@ -2,8 +2,8 @@
 
 <p align="left">
   <img src="box/images/cover.jpg" alt="ITG DROP Cover" width="180" />
-  <img src="box/images/screen.png" alt="ITG DROP Box App (GUITAR)" width="334" />
-  <img src="box/images/screen_bass.png" alt="ITG DROP Box App (BASS)" width="334" />
+  <img src="box/images/screen.png" alt="ITG DROP Box App (SMOOTH)" width="334" />
+  <img src="box/images/screen_bass.png" alt="ITG DROP Box App (TIGHT)" width="334" />
 </p>
 
 Polyphonic & bass drop-tuning pitch shifter Sound Module (`dsp/`) and dedicated pedal Box App (`box/`) for the **LIVTRA Resona Box** (`riscv-none-elf`, 48 kHz / 64-frame blocks, C++17).
@@ -20,7 +20,7 @@ Polyphonic & bass drop-tuning pitch shifter Sound Module (`dsp/`) and dedicated 
 - **`GUITAR` Mode Retained Untouched (`process_mode<false>()`)**:
   - Keeps the `v0.7.1` Hybrid Dual-Band MR-STFT (`LF < 375 Hz @ 24 kHz N=2048, Tukey r=1536` + `HF >= 375 Hz @ 48 kHz N=2048, Hann r=1792`, exact `597`-sample / `12.44 ms` latency, `dip_bloom: 0.05`, hardware ASR `-59.4 to -65.4 dB`).
 - **Dedicated Box App (`box/`, `org.itg.drop-box` `0.8.2`)**:
-  - Updated dependency & controller manifest (`box/resona.project.json`, `box/src/app.cpp`, `box/controller/manifest.json`) to `0.8.2`, `550 ms` upper-knob long-press **`GUITAR ↔ BASS`** toggle, cyan/amber header mode badges, crimson active LED, `CLARITY`/`ATTACK` rings, `LATCH`/`MOMENT` bypass, ITG boot splash, persistent `DRP1` store, and MIDI PC/CC control.
+  - Updated dependency & controller manifest (`box/resona.project.json`, `box/src/app.cpp`, `box/controller/manifest.json`) to `0.8.2`, `550 ms` upper-knob long-press **`SMOOTH ↔ TIGHT`** toggle, cyan/amber header mode badges, crimson active LED, `CLARITY`/`ATTACK` rings, `LATCH`/`MOMENT` bypass, ITG boot splash, persistent `DRP1` store, and MIDI PC/CC control.
 - **Algorithm Specifications**:
   - [`ITG_DROP_Algorithm_Specification_v0.8.2.md`](dsp/ITG_DROP_Algorithm_Specification_v0.8.2.md) (division-free Bass WSOLA CPU overrun fix & live device `4.5% / 14.9%` CPU telemetry)
   - [`ITG_DROP_Algorithm_Specification_v0.8.1.md`](dsp/ITG_DROP_Algorithm_Specification_v0.8.1.md) (`v0.8.1` low-latency WSOLA fix)
