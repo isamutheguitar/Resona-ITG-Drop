@@ -9,14 +9,14 @@
 -->
 
 **Sound Module ID:** `org.itg.drop-dsp`  
-**Version:** `0.8.3` (Resona Platform ABI 2, 48 kHz Native, C++17 Hybrid MR-STFT + Low-CPU/Latency WSOLA)  
+**Version:** `0.8.5` (Resona Platform ABI 2, 48 kHz Native, C++17 Hybrid MR-STFT + Low-CPU/Latency WSOLA)  
 **License:** GNU General Public License v3.0 (GPL-3.0, per Resona SDK 1.0.0)
 
 ![ITG DROP DSP screen](images/screen.png)
 
 A high-headroom 48 kHz native drop-tuning DSP engine for the LIVTRA Resona Box, engineered to down-tune guitar chords and bass grooves cleanly from `-1` to `-7` semitones, `-1 OCT` (`-12 st`), or `O+D` (Octave + Dry).  
 
-**What's new in `v0.8.3`**: Renames the mode parameter labels from `GUITAR / BASS` to **`SMOOTH / TIGHT`** (centered in the DSP `MODE` tile and synced with `org.itg.drop-box`), building on the `v0.8.2` division-free WSOLA (`4.5%` avg / `14.9%` peak CPU, `0` faults, `~5.8–8.3 ms` impulse / `~14–17 ms` playing RTL, ghost-free `E1`/`B0` low end).
+**What's new in `v0.8.5`**: Sets **`TIGHT`** (`MODE = 1`, Low-CPU/Latency WSOLA) as the default voicing mode (`MODE` default `1` = `TIGHT`, synced with `org.itg.drop-box` `0.8.5`), while retaining **`SMOOTH`** (`MODE = 0`, Dual-Band MR-STFT) and building on the `v0.8.2` division-free WSOLA (`4.5%` avg / `14.9%` peak CPU, `0` faults, `~5.8–8.3 ms` impulse / `~14–17 ms` playing RTL, ghost-free `E1`/`B0` low end).
 
 ## Dual-Engine Voicing Modes (`SMOOTH` / `TIGHT`)
 
@@ -31,7 +31,7 @@ A high-headroom 48 kHz native drop-tuning DSP engine for the LIVTRA Resona Box, 
 
 ## Companion Box App
 
-- **ITG DROP** `0.8.3` (`org.itg.drop-box`) — Recommended dedicated Box App featuring ITG boot splash, 9-segment instrument arc gauge, large **`SMOOTH`** (cyan) / **`TIGHT`** (amber) header badge toggled via **550 ms upper-knob long-press** (click-misfire protected), dual rotary rings (`CLARITY` & `ATTACK`), `LATCH` / `MOMENT` footswitch control, crimson RGB LED feedback, persistent `app_store` settings, and external MIDI automation.
+- **ITG DROP** `0.8.5` (`org.itg.drop-box`) — Recommended dedicated Box App featuring ITG boot splash, 9-segment instrument arc gauge, large **`SMOOTH`** (cyan) / **`TIGHT`** (amber, default) header badge toggled via **550 ms upper-knob long-press** (click-misfire protected), dual rotary rings (`CLARITY` & `ATTACK`), `LATCH` / `MOMENT` footswitch control, crimson RGB LED feedback, persistent `app_store` settings, and external MIDI automation.
 
 ## Encoder controls (standalone module UI)
 
@@ -47,23 +47,23 @@ When opened directly inside a factory chain or standalone sound module slot (`BY
 | :--- | :--- | :--- | :--- | :--- |
 | `0` | `BYPASS` | `0..1` (`ACTIVE` / `BYPASS`) | `0` (`ACTIVE`) | Zero-latency dry bypass with 3 ms clickless crossfade |
 | `1` | `DROP STEP` | `0..8` (`-1` .. `-7`, `OCT`, `O+D`) | `2` (`-3`) | Polyphonic/bass down-shift step (`-1` to `-7` st, `-12 st`, or `-12 st + Dry`) |
-| `2` | `CLARITY` | `0 – 100 %` (step `5%`) | `65 %` | **GUITAR**: 32-band Bark formant compensation (`~35 Hz – 15.5 kHz`)<br>**BASS**: `2.2 kHz` presence high-shelf (`0 dB` flat at default `65%`, `-3.5 .. +2.5 dB`) |
-| `3` | `ATTACK` | `0 – 100 %` (step `5%`) | `80 %` | **GUITAR**: HF spectral-flux onset sync (`>= 3 kHz`)<br>**BASS**: Envelope-gated WSOLA splice hold across pick/slap attacks (`> 10%`) |
-| `4` | `MODE` | `0..1` (`GUITAR` / `BASS`) | `0` (`GUITAR`) | Instrument profile (`GUITAR`: Dual-Band MR-STFT / `BASS`: Low-Latency 48 kHz WSOLA) with pop-free reset |
+| `2` | `CLARITY` | `0 – 100 %` (step `5%`) | `65 %` | **SMOOTH**: 32-band Bark formant compensation (`~35 Hz – 15.5 kHz`)<br>**TIGHT**: `2.2 kHz` presence high-shelf (`0 dB` flat at default `65%`, `-3.5 .. +2.5 dB`) |
+| `3` | `ATTACK` | `0 – 100 %` (step `5%`) | `80 %` | **SMOOTH**: HF spectral-flux onset sync (`>= 3 kHz`)<br>**TIGHT**: Envelope-gated WSOLA splice hold across pick/slap attacks (`> 10%`) |
+| `4` | `MODE` | `0..1` (`SMOOTH` / `TIGHT`) | `1` (`TIGHT`) | Voicing profile (`SMOOTH`: Dual-Band MR-STFT / `TIGHT`: Low-Latency 48 kHz WSOLA) with pop-free reset |
 
-## Architecture Highlights (v0.8.2)
+## Architecture Highlights (v0.8.2–v0.8.5)
 
 1. **Block-Size Invariance & Click-Free Transitions**:
-   - Both `GUITAR` and `BASS` execute sample-by-sample, achieving **`max_diff = 0`** across `64 / 17 / 1`-frame host blocks.
-   - Switching `GUITAR ↔ BASS` runs `reset_for_mode_switch()` cleanly without heap allocation or byte-by-byte `memset()`.
+   - Both `SMOOTH` and `TIGHT` execute sample-by-sample, achieving **`max_diff = 0`** across `64 / 17 / 1`-frame host blocks.
+   - Switching `SMOOTH ↔ TIGHT` runs `reset_for_mode_switch()` cleanly without heap allocation or byte-by-byte `memset()`.
 2. **Compact `.rpk` & Static SRAM Layout**:
    - `state_size = 122,124 B` (pack meta) / `122,136 B` (`check`), `.rpk = 39,584 B` (`code_bytes = 38,984 B`, `64` relocations).
 3. **Verified Hardware & Host Results (`v0.8.2`)**:
-   - **Resona Box Live `BASS` Mode (`firmware 1.04`, `entry: 103`)**: **`cpu_percent = 4.5%`**, **`peak_percent = 14.9%`**, `faults = 0`, `tripped = false`.
-   - **Bass Impulse DSP Delay (`-1 / -4 / OCT`)**: `136 / 161 / 256` samples (`2.83 / 3.35 / 5.33 ms` DSP, `~5.8 / ~6.3 / ~8.3 ms` est. HW RTL).
+   - **Resona Box Live `TIGHT` (`BASS`) Mode (`firmware 1.04`, `entry: 103`)**: **`cpu_percent = 4.5%`**, **`peak_percent = 14.9%`**, `faults = 0`, `tripped = false`.
+   - **Tight Impulse DSP Delay (`-1 / -4 / OCT`)**: `136 / 161 / 256` samples (`2.83 / 3.35 / 5.33 ms` DSP, `~5.8 / ~6.3 / ~8.3 ms` est. HW RTL).
    - **Real Bass Riff Playing Latency**: `avg = 11.64 ms` DSP (`-1 st`) / `14.09 ms` DSP (`-4 st`, `E1 h1 = -23.90 dB`, ghosts `<= -52.04 dB`).
    - **Extended-Runtime Stress Test (`20.6M` samples `> 2^24`)**: `5–12 kHz = -101.45 dB` (`d2_rms = 0.000026`).
-   - **Guitar Mode Hardware Loopback (`GUITAR`)**: `-1` st `ASR = -63.48 dB` (`RTL = 15.42 ms`), `-3` st `ASR = -59.39 dB` (`RTL = 14.92 ms`), `-5` st `ASR = -65.41 dB` (`RTL = 16.60 ms`).
+   - **Smooth (`GUITAR`) Mode Hardware Loopback**: `-1` st `ASR = -63.48 dB` (`RTL = 15.42 ms`), `-3` st `ASR = -59.39 dB` (`RTL = 14.92 ms`), `-5` st `ASR = -65.41 dB` (`RTL = 16.60 ms`).
 
 > Technical specifications: [`ITG_DROP_Algorithm_Specification_v0.8.2.md`](ITG_DROP_Algorithm_Specification_v0.8.2.md) (previous: [`v0.8.1`](ITG_DROP_Algorithm_Specification_v0.8.1.md), [`v0.8.0`](ITG_DROP_Algorithm_Specification_v0.8.0.md), [`v0.7.1`](ITG_DROP_Algorithm_Specification_v0.7.1.md), [`v0.7.0`](ITG_DROP_Algorithm_Specification_v0.7.0.md))
 

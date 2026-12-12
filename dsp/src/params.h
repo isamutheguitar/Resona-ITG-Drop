@@ -78,7 +78,7 @@ const resona_param kParams[P_COUNT] = {
     {"DROP STEP", 0.0f,   8.0f,  2.0f, ""},
     {"CLARITY",   0.0f, 100.0f, 65.0f, "%"},
     {"ATTACK",    0.0f, 100.0f, 80.0f, "%"},
-    {"MODE",      0.0f,   1.0f,  0.0f, ""},
+    {"MODE",      0.0f,   1.0f,  1.0f, ""},
 };
 
 const resona_param_ext kParamExt[P_COUNT] = {

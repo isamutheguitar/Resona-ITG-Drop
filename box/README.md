@@ -9,19 +9,19 @@
 -->
 
 **App ID:** `org.itg.drop-box`  
-**DSP Dependency:** `org.itg.drop-dsp` (`0.8.3`)  
-**Version:** `0.8.3` (Resona Platform API 1)  
+**DSP Dependency:** `org.itg.drop-dsp` (`0.8.5`)  
+**Version:** `0.8.5` (Resona Platform API 1)  
 **License:** GNU General Public License v3.0 (GPL-3.0, per Resona SDK 1.0.0)
 
-| SMOOTH Mode | TIGHT Mode |
+| TIGHT Mode (Default) | SMOOTH Mode |
 | :---: | :---: |
-| ![ITG DROP Smooth Screen](images/screen.png) | ![ITG DROP Tight Screen](images/screen_bass.png) |
+| ![ITG DROP Tight Screen](images/screen_bass.png) | ![ITG DROP Smooth Screen](images/screen.png) |
 
-A dedicated drop-tuning pedal Box App for Resona Box built on **ITG DROP DSP `v0.8.3`** — pairing a **Hybrid Dual-Band 48 kHz Polyphonic MR-STFT** engine (`SMOOTH`, `597`-sample / `12.44 ms` latency) with a **Low-CPU / Low-Latency Full-Band 48 kHz Pitch-Synchronized WSOLA** engine (`TIGHT`, `4.5%` avg / `14.9%` peak device CPU, `~5.8 ms` impulse / `~14–17 ms` playing RTL, clean sub-bass weight without ghost overtones or runtime crackle), wrapped in an ITG boot splash, 9-segment arc gauge, **`SMOOTH` / `TIGHT`** header badge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED, and external MIDI control.
+A dedicated drop-tuning pedal Box App for Resona Box built on **ITG DROP DSP `v0.8.5`** — defaulting to **`TIGHT`** (**Low-CPU / Low-Latency Full-Band 48 kHz Pitch-Synchronized WSOLA**, `4.5%` avg / `14.9%` peak device CPU, `~5.8 ms` impulse / `~14–17 ms` playing RTL, clean sub-bass weight without ghost overtones or runtime crackle) and toggling anytime to **`SMOOTH`** (**Hybrid Dual-Band 48 kHz Polyphonic MR-STFT**, `597`-sample / `12.44 ms` latency), wrapped in an ITG boot splash, 9-segment arc gauge, **`SMOOTH` / `TIGHT`** header badge, dual rotary rings (`CLARITY` & `ATTACK`), configurable `LATCH` / `MOMENT` footswitch operation, crimson status LED, and external MIDI control.
 
 ## Included audio algorithm
 
-- **ITG DROP DSP** `0.8.3` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (falls back to any installed version of `org.itg.drop-dsp` if `0.8.3` is absent; otherwise prompts `INSTALL ITG DROP DSP (0.8.3)`).
+- **ITG DROP DSP** `0.8.5` (`org.itg.drop-dsp`) — **must be installed** into the Resona Box sound module bank before launching **ITG DROP** (falls back to any installed version of `org.itg.drop-dsp` if `0.8.5` is absent; otherwise prompts `INSTALL ITG DROP DSP (0.8.5)`).
 
 ## Voicing Modes (`SMOOTH` / `TIGHT`)
 
@@ -50,7 +50,7 @@ On Resona Box, **upper** refers to Encoder 1 (`SELECTOR`) and **lower** refers t
 | :--- | :--- |
 | **Upper Encoder (`SELECTOR`) Turn** | Step through the 9 drop intervals (`-1` .. `-7`, `OCT`, `O+D`) |
 | **Upper Encoder (`SELECTOR`) Short Press** | Cycle edit focus between **`CLARITY`**, **`ATTACK`**, and **`SW MODE`** |
-| **Upper Encoder (`SELECTOR`) Long Press (`550 ms`)** | Toggle **`GUITAR ↔ BASS`** mode immediately (release click suppression prevents accidental focus change) |
+| **Upper Encoder (`SELECTOR`) Long Press (`550 ms`)** | Toggle **`SMOOTH ↔ TIGHT`** mode immediately (`TIGHT` default; release click suppression prevents accidental focus change) |
 | **Lower Encoder (`CUSTOMIZE`) Turn** | Adjust focused setting (`CLARITY` / `ATTACK` `0–100%` in `5%` steps, or toggle `LATCH ↔ MOMENT`) |
 | **Lower Encoder (`CUSTOMIZE`) Click / Key** | Toggle `ACTIVE ↔ BYPASS` (`LATCH`) or engage while held (`MOMENT`) |
 | **RGB Status LED** | Crimson red when `ACTIVE`; off when `BYPASS` |
@@ -67,8 +67,8 @@ All user parameters (`DROP STEP`, `CLARITY`, `ATTACK`, `SW MODE`, `INST MODE`, a
 
 ## Building & Deploying
 
-1. Build, check, and import **`org.itg.drop-dsp` (`0.8.2`)** into the Resona Box sound module bank first (see `../itg_drop_dsp/README.md`).
-2. Build and install **`ITG DROP` (`0.8.2`)**:
+1. Build, check, and import **`org.itg.drop-dsp` (`0.8.5`)** into the Resona Box sound module bank first (see `../dsp/README.md`).
+2. Build and install **`ITG DROP` (`0.8.5`)**:
 
 ```powershell
 resona-lab app build .

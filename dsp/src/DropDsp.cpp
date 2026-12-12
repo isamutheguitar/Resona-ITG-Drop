@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
-// DropDsp.cpp: v0.8.3 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Dual-Band MR-STFT SMOOTH + Low-CPU/Latency WSOLA TIGHT).
+// DropDsp.cpp: v0.8.5 C++17 Templated 48kHz Hybrid Polyphonic Drop Shifter (Dual-Band MR-STFT SMOOTH + Low-CPU/Latency WSOLA TIGHT).
 #include "DropDsp.hpp"
 #include <resona/math.h>
 
@@ -571,7 +571,7 @@ void DropDsp::init(float sample_rate)
     total_latency_48k = (kHfM - 1u) + 64u + kHbDelay48k;
 
     bypassed = false;
-    inst_mode = MODE_GUITAR;
+    inst_mode = MODE_BASS;
     drop_step = DROP_M3;
     clarity_pct = 65.0f;
     attack_pct = 80.0f;

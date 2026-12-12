@@ -1,9 +1,9 @@
 {
   "name": "ITG DROP",
   "id": "org.itg.drop-box",
-  "version": "0.8.3",
+  "version": "0.8.5",
   "api": 1,
-  "description": "Custom polyphonic drop-tuning Box App for ITG DROP DSP (v0.8.3: Dual-Band MR-STFT + low-CPU/low-latency 48kHz pitch-synchronized WSOLA engine) with SMOOTH/TIGHT mode toggle via upper knob long-press (320x172 modern gauge UI, dual encoders, Crimson LED, MIDI PC/CC).",
+  "description": "Custom polyphonic drop-tuning Box App for ITG DROP DSP (v0.8.5: Dual-Band MR-STFT + low-CPU/low-latency 48kHz pitch-synchronized WSOLA engine, TIGHT default) with SMOOTH/TIGHT mode toggle via upper knob long-press (320x172 modern gauge UI, dual encoders, Crimson LED, MIDI PC/CC).",
   "kind": "app",
   "sources": [
     "src/app.cpp"
